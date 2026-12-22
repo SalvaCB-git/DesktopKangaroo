@@ -518,6 +518,7 @@ static void Shut() {
     ShowWindow(g_wnd, SW_HIDE);
     Cloak(TRUE);
     ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+    SendMessageW(g_list, WM_VSCROLL, SB_TOP, 0);             // the first rows are what is seen when it opens
     KeepOrder();
     if (g_state == SETTLED) {             // what is gone is forgotten. Not if only the view has not been told that it is back
         Keys order;
