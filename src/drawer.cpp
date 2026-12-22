@@ -54,6 +54,7 @@ static enum { LISTING, LISTED, SETTLED } g_state;            // LISTING: the vie
 static bool g_dragged;                    // the user may have changed the order
 static bool g_changed;                    // something may have changed: a WM_CHANGED is on its way
 static bool g_open;
+static bool g_over;                       // told to end
 static bool g_pinned;                     // opened with the keyboard: it waits for the pointer to come
 static UINT g_away;                       // milliseconds that the pointer has been out
 
@@ -598,7 +599,7 @@ static void Start() {
     SystemIconsChosen();
     AskRealDesktop(real);
     real->Release();
-    if (!MakeView()) ExitProcess(1);      // the resident tries again
+    if (!MakeView()) TerminateProcess(GetCurrentProcess(), 1);            // the resident tries again
 }
 static void Listed() {                    // at the start, after every refresh and when the user sorts or groups with the menu
     static bool ready, keep = true, again;
@@ -672,7 +673,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_END:
         if (wp) ShowIcons();
         Shut();
-        PostQuitMessage(0);
+        g_over = true;                    // not WM_QUIT: it would cancel what is being done, as a copy that is asking something
         return 0;
     case WM_ENDSESSION:
         if (!wp) return 0;
@@ -724,7 +725,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     Start();
 
     MSG m;
-    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+    while (!g_over && GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (m.message == WM_KEYDOWN && !ListView_GetEditControl(g_list)) {
             if (m.wParam == VK_ESCAPE) { Shut(); continue; }                       // what the view leaves to its window
             if (m.wParam == VK_F5) { g_shellView->Refresh(); continue; }
@@ -743,5 +744,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     // wait some minutes for this one.
     if (g_shellView) g_shellView->DestroyViewWindow();
     OleUninitialize();
-    ExitProcess(0);
+    TerminateProcess(GetCurrentProcess(), 0);                // a normal end may last for ever: it kills the other threads, and then some
+    return 0;                                                // library of the shell waits for them while it is unloaded
 }
