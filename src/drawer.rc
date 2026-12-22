@@ -1,0 +1,5 @@
+#define FILE_NAME "DesktopKangaroo.Drawer.exe"
+#define FILE_TYPE VFT_APP
+#include "version.rc"
+
+1 RT_MANIFEST "drawer.manifest"

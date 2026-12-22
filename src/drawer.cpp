@@ -1,0 +1,743 @@
+// DesktopKangaroo drawer: the shell's own view of the desktop, in a band at the top of a monitor. It is kept ready, hidden
+// and trimmed between uses. While it runs, the desktop hides its icons with the option that Windows has for that.
+#include "common.h"
+#include <windowsx.h>
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <exdisp.h>
+#include <shdispid.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <shobjidl.h>
+#include <uxtheme.h>
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <vector>
+
+constexpr UINT kTickMs  = 100;            // while it is open: how often it looks at the pointer
+constexpr UINT kAwayMs  = 300;            // how long the pointer must be out to close it
+constexpr UINT kRestMs  = 20000;          // the shell goes on touching memory for some seconds after closing, and again when
+constexpr UINT kSleepMs = 90000;          // it ends its idle threads: give it back after each
+constexpr LONG kMaxRows = 2;              // the rest scrolls
+constexpr int  kMinIcon = 33;             // the small ones of the desktop are of 32, but here those have the name beside
+
+constexpr wchar_t kOrderVal[] = L"Order", kSizeVal[] = L"IconSize";
+#define EXPLORER_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
+constexpr wchar_t kAdvancedKey[]    = EXPLORER_KEY L"\\Advanced";
+constexpr wchar_t kSystemIconsKey[] = EXPLORER_KEY L"\\HideDesktopIcons\\NewStartPanel";
+constexpr wchar_t kThemeKey[]       = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+constexpr wchar_t kRunOnceKey[]     = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+
+enum : UINT_PTR { TM_START = 1, TM_RECHECK, TM_TICK, TM_REST, TM_SLEEP };
+enum : UINT { WM_LISTED = WM_APP + 100, WM_CHANGED };
+
+struct CoFree { void operator()(void* p) const { CoTaskMemFree(p); } };
+using Keys = std::vector<std::wstring>;
+struct Item {
+    std::unique_ptr<ITEMID_CHILD, CoFree> id;
+    std::wstring key;                     // see Key()
+    POINT at;
+};
+
+static HWND g_wnd, g_resident, g_view, g_list;
+static IShellFolder* g_desk;
+static IShellView*   g_shellView;
+static IFolderView2* g_folderView;
+static std::wstring  g_dirs[2];           // the desktop folders, the user's and the public one, with a final backslash
+static Keys g_order;                      // as the user left it. What is gone keeps its place until the drawer closes
+static Keys g_shown;                      // what the view has
+static Keys g_extra;                      // what the real desktop shows and is not in those folders, like the Recycle Bin
+static int  g_iconSize = 48;
+static RECT g_monitor;                    // where it is open, or was
+static enum { LISTING, LISTED, SETTLED } g_state;            // LISTING: the view is being filled and not everything is there
+static bool g_dragged;                    // the user may have changed the order
+static bool g_changed;                    // something may have changed: a WM_CHANGED is on its way
+static bool g_open;
+static bool g_pinned;                     // opened with the keyboard: it waits for the pointer to come
+static UINT g_away;                       // milliseconds that the pointer has been out
+
+static void Changed() { if (!g_changed) g_changed = PostMessageW(g_wnd, WM_CHANGED, 0, 0); }
+static void RestLater(UINT ms) { SetTimer(g_wnd, TM_REST, ms, nullptr); SetTimer(g_wnd, TM_SLEEP, kSleepMs, nullptr); }
+
+// ---------------------------------------------------------------- What the desktop holds
+static std::wstring KnownFolder(REFKNOWNFOLDERID id) {
+    PWSTR dir = nullptr;
+    std::wstring path;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &dir))) path = dir;
+    CoTaskMemFree(dir);
+    if (!path.empty() && path.back() != L'\\') path += L'\\';
+    return path;
+}
+static bool IsIn(const std::wstring& path, const std::wstring& dir) {
+    return !dir.empty() && !StrCmpNIW(path.c_str(), dir.c_str(), static_cast<int>(dir.size()));
+}
+static std::wstring Path(PCUITEMID_CHILD id) {
+    STRRET s;
+    wchar_t* text = nullptr;
+    if (FAILED(g_desk->GetDisplayNameOf(id, SHGDN_FORPARSING, &s)) || FAILED(StrRetToStrW(&s, id, &text))) return {};
+    std::wstring path = text;
+    CoTaskMemFree(text);
+    return path;
+}
+// The name of an item in the saved order. The user's desktop folder may move, to OneDrive for example: it is left out.
+static std::wstring Key(const std::wstring& path) { return IsIn(path, g_dirs[0]) ? path.substr(g_dirs[0].size()) : path; }
+static std::wstring Whole(const std::wstring& key) { return key[0] == L':' || key.find(L'\\') != key.npos ? key : g_dirs[0] + key; }
+static bool Has(const Keys& all, const std::wstring& key) { return std::find(all.begin(), all.end(), key) != all.end(); }
+static Keys Without(const Keys& all, const Keys& some) {
+    Keys rest;
+    for (const std::wstring& key : all) if (!Has(some, key)) rest.push_back(key);
+    return rest;
+}
+static Keys Common(const Keys& all, const Keys& some) { return Without(all, Without(all, some)); }     // in the order of the first
+
+static std::vector<Item> Items(IFolderView2* view) {
+    int n = 0;
+    view->ItemCount(SVGIO_ALLVIEW, &n);
+    std::vector<Item> items;
+    for (int i = 0; i < n; i++) {
+        PITEMID_CHILD id = nullptr;
+        if (FAILED(view->Item(i, &id))) continue;
+        Item item = {std::unique_ptr<ITEMID_CHILD, CoFree>(id), Key(Path(id)), {}};
+        view->GetItemPosition(id, &item.at);
+        if (!item.key.empty()) items.push_back(std::move(item));
+    }
+    return items;
+}
+
+// The order of the items, which the shell does not keep here
+static void LoadOrder() {
+    DWORD cb = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kAppKey, kOrderVal, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &cb)) return;
+    std::wstring all(cb / sizeof(wchar_t), 0);
+    if (RegGetValueW(HKEY_CURRENT_USER, kAppKey, kOrderVal, RRF_RT_REG_MULTI_SZ, nullptr, &all[0], &cb)) return;
+    for (const wchar_t* p = all.c_str(); *p; p += lstrlenW(p) + 1) g_order.push_back(p);
+}
+static void WriteOrder() {
+    std::wstring all;
+    for (const std::wstring& key : g_order) all += key + L'\0';
+    all += L'\0';
+    RegSetKeyValueW(HKEY_CURRENT_USER, kAppKey, kOrderVal, REG_MULTI_SZ, all.data(),
+                    static_cast<DWORD>(all.size() * sizeof(wchar_t)));
+}
+
+// The view that shows the icons in Explorer, or null if there is no Explorer or it is still starting.
+static IFolderView2* RealDesktop() {
+    if (!FindWindowW(L"Progman", nullptr)) return nullptr;
+    IShellWindows* windows = nullptr; IDispatch* desk = nullptr; IServiceProvider* provider = nullptr;
+    IShellBrowser* browser = nullptr; IShellView* shellView = nullptr; IFolderView2* view = nullptr;
+    VARIANT where = {}, none = {};
+    where.vt = VT_I4; where.lVal = CSIDL_DESKTOP;
+    long hwnd;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&windows))) &&
+        windows->FindWindowSW(&where, &none, SWC_DESKTOP, &hwnd, SWFO_NEEDDISPATCH, &desk) == S_OK &&
+        SUCCEEDED(desk->QueryInterface(IID_PPV_ARGS(&provider))) &&
+        SUCCEEDED(provider->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&browser))) &&
+        SUCCEEDED(browser->QueryActiveShellView(&shellView)))
+        shellView->QueryInterface(IID_PPV_ARGS(&view));
+    for (IUnknown* u : std::initializer_list<IUnknown*>{windows, desk, provider, browser, shellView}) if (u) u->Release();
+    return view;
+}
+
+// The shell's desktop folder has more than the desktop shows. Of what is not in the two folders, only what Explorer shows
+// counts: it knows the choices of the user and the policies. Returns true if that has changed.
+static bool AskRealDesktop(IFolderView2* real) {
+    std::vector<Item> items = Items(real);
+    Keys extra;
+    for (const Item& i : items) if (i.key == Path(i.id.get()) && !IsIn(i.key, g_dirs[1])) extra.push_back(i.key);
+    if (g_order.empty()) {                // the first time, as they were: by columns
+        POINT cell = {100, 100};
+        real->GetSpacing(&cell);
+        std::stable_sort(items.begin(), items.end(), [&](const Item& a, const Item& b) {
+            const LONG x = a.at.x / cell.x, y = b.at.x / cell.x;
+            return x != y ? x < y : a.at.y < b.at.y;
+        });
+        for (const Item& i : items) g_order.push_back(i.key);
+        WriteOrder();
+    }
+    std::swap(extra, g_extra);
+    return extra != g_extra;
+}
+static bool SystemIconsChosen() {         // since the last time, in Settings
+    static FILETIME last;
+    FILETIME now = {};
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSystemIconsKey, 0, KEY_QUERY_VALUE, &key)) return false;
+    RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &now);
+    RegCloseKey(key);
+    const bool changed = CompareFileTime(&now, &last);
+    last = now;
+    return changed;
+}
+static void Recheck() {
+    if (IFolderView2* real = RealDesktop()) {
+        if (AskRealDesktop(real)) g_shellView->Refresh();
+        real->Release();
+    }
+}
+// Windows loses some notices when many files change at once, and the view would never know: when a folder has changed since it was
+// last right, what the view has is compared with what is there. In another thread, because the disk may be asleep.
+static DWORD WINAPI Compare(void* keys) {
+    static FILETIME right[2];
+    const std::unique_ptr<Keys> shown(static_cast<Keys*>(keys));
+    for (int i = 0; i < 2; i++) {
+        WIN32_FILE_ATTRIBUTE_DATA dir = {};
+        GetFileAttributesExW(g_dirs[i].c_str(), GetFileExInfoStandard, &dir);
+        if (!CompareFileTime(&dir.ftLastWriteTime, &right[i])) continue;
+        WIN32_FIND_DATAW f;
+        const HANDLE find = FindFirstFileW((g_dirs[i] + L'*').c_str(), &f);
+        if (find == INVALID_HANDLE_VALUE) continue;
+        bool same = true;
+        ptrdiff_t there = 0;
+        do {
+            const bool has = Has(*shown, Key(g_dirs[i] + f.cFileName));
+            there += has;
+            same &= has || f.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN || !f.cFileName[wcsspn(f.cFileName, L".")];
+        } while (FindNextFileW(find, &f));
+        FindClose(find);
+        const auto inside = [&](const std::wstring& key) { return IsIn(Whole(key), g_dirs[i]); };
+        if (same && there == std::count_if(shown->begin(), shown->end(), inside)) right[i] = dir.ftLastWriteTime;
+        else SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, g_dirs[i].c_str(), nullptr);
+    }
+    return 0;
+}
+static void CompareFolders() { QueueUserWorkItem(Compare, new Keys(g_shown), WT_EXECUTELONGFUNCTION); }
+
+// ---------------------------------------------------------------- Icons of the real desktop
+// The option is "Show desktop icons" of the menu of the desktop: Explorer keeps every icon in its place.
+static void HideIcons() {
+    IFolderView2* real = RealDesktop();
+    DWORD flags = 0;
+    if (!real) return;
+    if (SUCCEEDED(real->GetCurrentFolderFlags(&flags)) && (!(flags & FWF_NOICONS) || RegRead(kAppKey, kHiddenVal, 0))) {
+        // First the way back, for when nobody is left to do it: at the next sign-in Windows runs this once.
+        wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        wsprintfW(cmd, L"\"%s\" --restore", exe);
+        RegSetKeyValueW(HKEY_CURRENT_USER, kRunOnceKey, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * sizeof(wchar_t));
+        RegWrite(kAppKey, kHiddenVal, 1);
+        real->SetCurrentFolderFlags(FWF_NOICONS, FWF_NOICONS);
+    }                                     // else the user had them hidden: they stay that way at the end too
+    real->Release();
+}
+static void ShowIcons() {
+    if (!RegRead(kAppKey, kHiddenVal, 0)) return;
+    IFolderView2* real = RealDesktop();
+    if (!real || FAILED(real->SetCurrentFolderFlags(FWF_NOICONS, 0)))
+        RegWrite(kAdvancedKey, L"HideIcons", 0);             // the next Explorer reads this
+    if (real) real->Release();
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kAppKey, kHiddenVal);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunOnceKey, APP);
+}
+
+// ---------------------------------------------------------------- Order of the items in the view
+static bool ByHand() {                    // or by a column, from "Sort by" in the menu until ApplyOrder() or a drag
+    int columns = 0;
+    g_folderView->GetSortColumnCount(&columns);
+    return !columns;
+}
+static Keys Seen() {                      // in the order in which they are seen
+    std::vector<Item> items = Items(g_folderView);
+    std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+        return a.at.y != b.at.y ? a.at.y < b.at.y : a.at.x < b.at.x;
+    });
+    Keys keys;
+    for (Item& i : items) keys.push_back(std::move(i.key));
+    return keys;
+}
+static void SetOrder(Keys order) {
+    if (order == g_order) return;
+    g_order = std::move(order);
+    WriteOrder();
+}
+static Keys Selected() {
+    Keys keys;
+    for (int i = -1; (i = ListView_GetNextItem(g_list, i, LVNI_SELECTED)) >= 0;) {
+        PITEMID_CHILD id = nullptr;
+        if (FAILED(g_folderView->Item(i, &id))) continue;
+        keys.push_back(Key(Path(id)));
+        CoTaskMemFree(id);
+    }
+    return keys;
+}
+static void ApplyOrder() {                // what is new goes last
+    std::vector<Item> items = Items(g_folderView);
+    std::vector<std::pair<size_t, PCUITEMID_CHILD>> ranked;
+    for (const Item& i : items)
+        ranked.push_back({std::find(g_order.begin(), g_order.end(), i.key) - g_order.begin(), i.id.get()});
+    std::stable_sort(ranked.begin(), ranked.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    POINT cell = {100, 100};
+    g_folderView->GetSpacing(&cell);
+    RECT r;
+    GetClientRect(g_list, &r);
+    const LONG columns = std::max(1L, r.right / cell.x);
+    std::vector<PCUITEMID_CHILD> ids;
+    std::vector<POINT> places;
+    for (auto& i : ranked) {
+        const LONG n = static_cast<LONG>(ids.size());
+        ids.push_back(i.second);
+        places.push_back({n % columns * cell.x, n / columns * cell.y});
+    }
+    if (ids.empty()) return;
+    POINT first = {};
+    g_changed = true;                     // not by the view: it does not need to be checked
+    if (!ByHand()) g_folderView->SelectAndPositionItems(1, &ids.back(), &first, SVSI_POSITIONITEM);   // it is by hand once one moves
+    g_folderView->SelectAndPositionItems(static_cast<UINT>(ids.size()), ids.data(), places.data(), SVSI_POSITIONITEM);
+    g_changed = false;
+}
+// After a change. The list inside the view has an order of its own and goes back to it now and then, so the saved one rules.
+// What is gone keeps its place there, because many programs save a file by deleting it and renaming another.
+static void KeepOrder() {
+    if (g_state != SETTLED) return;
+    Keys now = Seen();
+    const Keys saved = g_order, gone = Without(g_shown, now), fresh = Without(now, g_order);
+    const auto rank = [](const std::wstring& key) { return std::find(g_order.begin(), g_order.end(), key) - g_order.begin(); };
+    if (g_dragged && ByHand() && gone.empty() && fresh.empty()) {             // the user may have done it, if the rest is as it was
+        const Keys rest = Without(now, Selected());
+        if (rest == Common(g_order, rest)) g_order = now;
+    }
+    g_dragged = false;
+    if (gone.size() == fresh.size())      // renamed
+        for (size_t i = 0; i < gone.size(); i++) g_order.insert(g_order.begin() + rank(gone[i]), fresh[i]);
+    if (Common(now, g_order) != Common(g_order, now)) {
+        ApplyOrder();
+        now = Seen();
+    }
+    ptrdiff_t place = 0;                  // what is new is last, or where it was dropped
+    for (const std::wstring& key : now) {
+        ptrdiff_t at = rank(key);
+        if (at == static_cast<ptrdiff_t>(g_order.size())) g_order.insert(g_order.begin() + (at = place), key);
+        place = at + 1;
+    }
+    g_shown = std::move(now);
+    if (g_order != saved) WriteOrder();
+}
+// The view does not tell when it goes back to its own order, but before that it always stops the drawing of the list.
+static LRESULT CALLBACK ListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_SETREDRAW && !wp) Changed();
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+// ---------------------------------------------------------------- What the view asks of the window that holds it
+static struct Host : IShellBrowser, IServiceProvider, ICommDlgBrowser2, IDispatch {
+    STDMETHODIMP QueryInterface(REFIID id, void** out) override {
+        if (id == IID_IUnknown || id == IID_IOleWindow || id == IID_IShellBrowser) *out = static_cast<IShellBrowser*>(this);
+        else if (id == IID_IServiceProvider) *out = static_cast<IServiceProvider*>(this);
+        else if (id == IID_ICommDlgBrowser || id == IID_ICommDlgBrowser2) *out = static_cast<ICommDlgBrowser2*>(this);
+        else if (id == IID_IDispatch || id == DIID_DShellFolderViewEvents) *out = static_cast<IDispatch*>(this);
+        else *out = nullptr;
+        return *out ? S_OK : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 1; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP QueryService(REFGUID service, REFIID id, void** out) override {
+        if (service == SID_SShellBrowser || service == SID_STopLevelBrowser) return QueryInterface(id, out);
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    // IShellBrowser
+    STDMETHODIMP GetWindow(HWND* h) override { *h = g_wnd; return S_OK; }
+    STDMETHODIMP QueryActiveShellView(IShellView** v) override {
+        *v = g_shellView;
+        if (!g_shellView) return E_FAIL;
+        g_shellView->AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP BrowseObject(PCUIDLIST_RELATIVE id, UINT) override {     // a folder: in a window of its own, as on the desktop
+        if (!id) return E_NOTIMPL;
+        SHELLEXECUTEINFOW s = {};
+        s.cbSize = sizeof s; s.fMask = SEE_MASK_IDLIST; s.nShow = SW_SHOWNORMAL;
+        s.lpIDList = const_cast<ITEMIDLIST*>(static_cast<const ITEMIDLIST*>(id));
+        ShellExecuteExW(&s);
+        PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+        return S_OK;
+    }
+    STDMETHODIMP GetViewStateStream(DWORD, IStream** s) override { *s = nullptr; return E_FAIL; }
+    STDMETHODIMP OnViewWindowActive(IShellView*) override { return S_OK; }
+    STDMETHODIMP ContextSensitiveHelp(BOOL) override { return E_NOTIMPL; }
+    STDMETHODIMP InsertMenusSB(HMENU, LPOLEMENUGROUPWIDTHS) override { return E_NOTIMPL; }
+    STDMETHODIMP SetMenuSB(HMENU, HOLEMENU, HWND) override { return E_NOTIMPL; }
+    STDMETHODIMP RemoveMenusSB(HMENU) override { return E_NOTIMPL; }
+    STDMETHODIMP SetStatusTextSB(LPCWSTR) override { return E_NOTIMPL; }
+    STDMETHODIMP EnableModelessSB(BOOL) override { return E_NOTIMPL; }
+    STDMETHODIMP TranslateAcceleratorSB(LPMSG, WORD) override { return E_NOTIMPL; }
+    STDMETHODIMP GetControlWindow(UINT, HWND*) override { return E_NOTIMPL; }
+    STDMETHODIMP SendControlMsg(UINT, UINT, WPARAM, LPARAM, LRESULT*) override { return E_NOTIMPL; }
+    STDMETHODIMP SetToolbarItems(LPTBBUTTONSB, UINT, UINT) override { return E_NOTIMPL; }
+
+    // ICommDlgBrowser2
+    STDMETHODIMP IncludeObject(IShellView*, PCUITEMID_CHILD id) override {
+        const std::wstring path = Path(id);
+        return IsIn(path, g_dirs[0]) || IsIn(path, g_dirs[1]) || Has(g_extra, path) ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP OnDefaultCommand(IShellView*) override {    // something is going to be opened
+        PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+        return S_FALSE;                   // the view does it
+    }
+    STDMETHODIMP OnStateChange(IShellView*, ULONG) override { return S_OK; }
+    STDMETHODIMP Notify(IShellView*, DWORD) override { return S_OK; }
+    STDMETHODIMP GetDefaultMenuText(IShellView*, LPWSTR, int) override { return S_FALSE; }
+    STDMETHODIMP GetViewFlags(DWORD* flags) override { *flags = CDB2GVF_NOSELECTVERB; return S_OK; }
+
+    // Events of the view
+    STDMETHODIMP GetTypeInfoCount(UINT* n) override { *n = 0; return S_OK; }
+    STDMETHODIMP GetTypeInfo(UINT, LCID, ITypeInfo**) override { return E_NOTIMPL; }
+    STDMETHODIMP GetIDsOfNames(REFIID, LPOLESTR*, UINT, LCID, DISPID*) override { return E_NOTIMPL; }
+    STDMETHODIMP Invoke(DISPID id, REFIID, LCID, WORD, DISPPARAMS*, VARIANT*, EXCEPINFO*, UINT*) override {
+        switch (id) {
+        case DISPID_BEGINDRAG: g_dragged = true; break;
+        case DISPID_INITIALENUMERATIONDONE: g_state = LISTING; break;          // despite its name, it comes first
+        case DISPID_FILELISTENUMDONE: g_state = LISTED; PostMessageW(g_wnd, WM_LISTED, 0, 0); break;
+        case DISPID_CONTENTSCHANGED:
+        case DISPID_SORTDONE: Changed();
+        }
+        return S_OK;
+    }
+} g_host;
+
+// ---------------------------------------------------------------- View
+static void Theme() {                     // the colours of Explorer's windows
+    static COLORREF last[2] = {CLR_INVALID, CLR_INVALID};
+    HIGHCONTRASTW contrast = {};
+    contrast.cbSize = sizeof contrast;
+    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0);
+    const bool system = contrast.dwFlags & HCF_HIGHCONTRASTON;
+    const bool dark = !system && !RegRead(kThemeKey, L"AppsUseLightTheme", 1);
+    const COLORREF back = system ? GetSysColor(COLOR_WINDOW) : dark ? RGB(32, 32, 32) : RGB(243, 243, 243);
+    const COLORREF text = system ? GetSysColor(COLOR_WINDOWTEXT) : dark ? RGB(255, 255, 255) : RGB(0, 0, 0);
+    if (back == last[0] && text == last[1]) return;
+    last[0] = back; last[1] = text;
+
+    // Dark menus have no documented call. These are the ones Explorer uses: SetPreferredAppMode (force dark, force light),
+    // AllowDarkModeForWindow and FlushMenuThemes.
+    const HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+    const auto call = [ux](int ordinal) { return reinterpret_cast<void*>(GetProcAddress(ux, MAKEINTRESOURCEA(ordinal))); };
+    if (void* f = call(135)) reinterpret_cast<int(WINAPI*)(int)>(f)(dark ? 2 : 3);
+    if (void* f = call(133)) reinterpret_cast<bool(WINAPI*)(HWND, bool)>(f)(g_list, dark);
+    if (void* f = call(136)) reinterpret_cast<void(WINAPI*)()>(f)();
+    IVisualProperties* look = nullptr;    // the view forgets what is set in its list, but not what is set here
+    if (SUCCEEDED(g_shellView->QueryInterface(IID_PPV_ARGS(&look)))) {
+        look->SetTheme(dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+        look->SetColor(VPCF_BACKGROUND, back);
+        look->SetColor(VPCF_TEXTBACKGROUND, back);
+        look->SetColor(VPCF_TEXT, text);
+        look->Release();
+    }
+    const auto brush = reinterpret_cast<LONG_PTR>(CreateSolidBrush(back));
+    DeleteObject(reinterpret_cast<HBRUSH>(SetClassLongPtrW(g_wnd, GCLP_HBRBACKGROUND, brush)));
+}
+static bool MakeView() {
+    IDispatch* events = nullptr;
+    IConnectionPointContainer* container = nullptr;
+    IConnectionPoint* point = nullptr;
+    const FOLDERSETTINGS look = {FVM_ICON, FWF_AUTOARRANGE | FWF_NOCLIENTEDGE | FWF_NOCOLUMNHEADER};
+    RECT r;
+    DWORD cookie;
+    GetClientRect(g_wnd, &r);
+    const bool ok = SUCCEEDED(g_desk->CreateViewObject(g_wnd, IID_PPV_ARGS(&g_shellView))) &&
+                    SUCCEEDED(g_shellView->CreateViewWindow(nullptr, &look, &g_host, &r, &g_view)) &&
+                    SUCCEEDED(g_shellView->QueryInterface(IID_PPV_ARGS(&g_folderView))) &&
+                    SUCCEEDED(g_shellView->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&events))) &&
+                    SUCCEEDED(events->QueryInterface(IID_PPV_ARGS(&container))) &&
+                    SUCCEEDED(container->FindConnectionPoint(DIID_DShellFolderViewEvents, &point)) &&
+                    SUCCEEDED(point->Advise(static_cast<IDispatch*>(&g_host), &cookie));
+    for (IUnknown* u : std::initializer_list<IUnknown*>{events, container, point}) if (u) u->Release();
+    g_list = FindWindowExW(g_view, nullptr, L"SysListView32", nullptr);
+    if (!ok || !g_list) return false;
+    SetWindowSubclass(g_list, ListProc, 1, 0);
+    g_folderView->SetViewModeAndIconSize(FVM_ICON, g_iconSize);
+    g_shellView->UIActivate(SVUIA_ACTIVATE_NOFOCUS);
+    Theme();
+    return true;
+}
+static void Tidy() {                      // the menu of the view offers more, but here there are only icons without gaps
+    FOLDERVIEWMODE mode;
+    int size;
+    DWORD flags = 0;
+    if (FAILED(g_folderView->GetViewModeAndIconSize(&mode, &size))) return;
+    g_folderView->GetCurrentFolderFlags(&flags);
+    const bool icons = mode == FVM_ICON || mode == FVM_SMALLICON;
+    const int wanted = icons ? std::max(size, kMinIcon) : g_iconSize;
+    if (wanted != g_iconSize) RegWrite(kAppKey, kSizeVal, g_iconSize = wanted);
+    if (mode == FVM_ICON && size == wanted && flags & FWF_AUTOARRANGE) return;
+    g_folderView->SetCurrentFolderFlags(FWF_AUTOARRANGE, FWF_AUTOARRANGE);
+    g_folderView->SetViewModeAndIconSize(FVM_ICON, g_iconSize);
+    ApplyOrder();
+}
+static void NewFolder() {                 // Ctrl+Shift+N
+    IContextMenu* menu = nullptr;
+    if (FAILED(g_shellView->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&menu)))) return;
+    IObjectWithSite* site = nullptr;      // to be able to start the rename
+    if (SUCCEEDED(menu->QueryInterface(IID_PPV_ARGS(&site)))) site->SetSite(g_shellView);
+    const HMENU items = CreatePopupMenu();
+    CMINVOKECOMMANDINFO command = {};
+    command.cbSize = sizeof command; command.hwnd = g_wnd;
+    command.lpVerb = CMDSTR_NEWFOLDERA; command.nShow = SW_SHOWNORMAL;
+    if (SUCCEEDED(menu->QueryContextMenu(items, 0, 1, 0x7FFF, CMF_NORMAL))) menu->InvokeCommand(&command);
+    DestroyMenu(items);
+    if (site) { site->SetSite(nullptr); site->Release(); }
+    menu->Release();
+}
+
+// ---------------------------------------------------------------- Open and close
+static void Cloak(BOOL on) { DwmSetWindowAttribute(g_wnd, DWMWA_CLOAK, &on, sizeof on); }
+static void Trim() { SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1)); }
+static bool Inside() {
+    POINT p; GetCursorPos(&p);
+    RECT r; GetWindowRect(g_wnd, &r);
+    return PtInRect(&r, p);
+}
+static bool Busy() {                      // a menu, a rename, a drag or a question
+    GUITHREADINFO t = {};
+    t.cbSize = sizeof t;
+    GetGUIThreadInfo(GetCurrentThreadId(), &t);
+    return t.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE) || t.hwndCapture || ListView_GetEditControl(g_list) ||
+           !IsWindowEnabled(g_wnd) || GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0;
+}
+static void Place() {                     // at the top of the monitor, with the rows it needs
+    POINT cell = {100, 100};
+    int n = 0;
+    g_folderView->GetSpacing(&cell);
+    g_folderView->ItemCount(SVGIO_ALLVIEW, &n);
+    const LONG width = g_monitor.right - g_monitor.left, columns = std::max(1L, width / cell.x);
+    const LONG rows = (n + columns - 1) / columns, height = std::clamp(rows, 1L, kMaxRows) * cell.y + cell.y / 12;
+    // With nothing to scroll, the view goes on below the band, out of sight: else a very long name brings scroll bars.
+    SetWindowPos(g_view, nullptr, 0, 0, width, rows > kMaxRows ? height : g_monitor.bottom - g_monitor.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g_wnd, nullptr, g_monitor.left, g_monitor.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+static void Paint() { RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW); }
+
+static void Shut() {
+    if (!g_open) return;
+    g_open = false;
+    KillTimer(g_wnd, TM_TICK);
+    UnregisterHotKey(g_wnd, 1);
+    PostMessageW(g_resident, WM_SHUT, Inside(), 0);          // before the strip is uncovered
+    ShowWindow(g_wnd, SW_HIDE);
+    Cloak(TRUE);
+    ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+    KeepOrder();
+    if (g_state == SETTLED) {             // what is gone is forgotten. Not if only the view has not been told that it is back
+        Keys order;
+        for (const std::wstring& key : g_order) if (Has(g_shown, key) || PathFileExistsW(Whole(key).c_str())) order.push_back(key);
+        SetOrder(std::move(order));
+    }
+    if (!ByHand()) ApplyOrder();          // the user has sorted: from now on what is new goes last
+    Trim();
+    RestLater(kRestMs);
+}
+static void Open(int how, POINT at) {
+    if (g_open && how == BY_KEYS) { Shut(); return; }        // the shortcut opens and closes
+    if (g_open && (PtInRect(&g_monitor, at) || Busy())) return;
+    Shut();                               // the pointer went along the edge to another monitor
+    if (KnownFolder(FOLDERID_Desktop) != g_dirs[0]) {             // moved, to OneDrive for example: this view shows the old one
+        PostMessageW(g_resident, WM_RENEW, 0, 0);
+        return;
+    }
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof mi;
+    GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
+    g_monitor = mi.rcMonitor;
+    g_open = true;
+    g_pinned = how == BY_KEYS;
+    g_away = 0;
+    Theme();
+    // Complete and painted before it is seen
+    Place();
+    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    Paint();
+    GdiFlush();
+    Cloak(FALSE);
+    if (how == BY_KEYS) { SetForegroundWindow(g_wnd); SetFocus(g_list); }
+    if (how == BY_MOUSE) RegisterHotKey(g_wnd, 1, MOD_NOREPEAT, VK_ESCAPE);          // it does not have the focus
+    SetTimer(g_wnd, TM_TICK, kTickMs, nullptr);
+    if (SystemIconsChosen()) Recheck();
+    CompareFolders();
+}
+// Only while it is open. No message tells that the pointer left during a drag, in a menu or over the scroll bar.
+static void Tick() {
+    static bool busy;
+    if (Busy()) { busy = true; g_away = 0; return; }
+    if (busy) KeepOrder();
+    busy = false;
+    Tidy();
+    Place();
+    const bool inside = Inside();
+    if (inside) g_pinned = false;
+    if (inside || (g_pinned && GetForegroundWindow() == g_wnd)) g_away = 0;
+    else if ((g_away += kTickMs) >= kAwayMs) Shut();
+}
+
+// ---------------------------------------------------------------- Life cycle
+// What is opened here inherits the environment of this process. Explorer calls this too when an installer changes the PATH.
+static void RenewEnvironment() {
+    void* block;
+    if (void* f = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"shell32.dll"), "RegenerateUserEnvironment")))
+        reinterpret_cast<BOOL(WINAPI*)(void**, BOOL)>(f)(&block, TRUE);
+}
+static void Start() {
+    static int tries;
+    KillTimer(g_wnd, TM_START);
+    IFolderView2* real = RealDesktop();
+    if (!real) {                          // Explorer is starting. If it takes longer, the resident will start another drawer
+        if (++tries < 120) SetTimer(g_wnd, TM_START, 500, nullptr);
+        return;
+    }
+    g_dirs[0] = KnownFolder(FOLDERID_Desktop);
+    g_dirs[1] = KnownFolder(FOLDERID_PublicDesktop);
+    FOLDERVIEWMODE mode;
+    real->GetViewModeAndIconSize(&mode, &g_iconSize);
+    g_iconSize = std::clamp<int>(RegRead(kAppKey, kSizeVal, g_iconSize), kMinIcon, 256);
+    LoadOrder();
+    SystemIconsChosen();
+    AskRealDesktop(real);
+    real->Release();
+    if (!MakeView()) ExitProcess(1);      // the resident tries again
+}
+static void Listed() {                    // at the start, after every refresh and when the user sorts or groups with the menu
+    static bool ready, keep = true, again;
+    if (g_state == LISTING) return;       // once more
+    g_state = SETTLED;
+    PROPERTYKEY group = {};
+    BOOL up;
+    g_folderView->GetGroupBy(&group, &up);
+    if (group.fmtid != GUID_NULL) {       // here there are no groups. This makes it list everything again
+        keep = true;
+        g_folderView->SetGroupBy(PROPERTYKEY{}, TRUE);
+        return;
+    }
+    const Keys now = Seen();
+    if (keep || ByHand()) ApplyOrder();
+    else if (now == Common(g_order, now) && !again) {        // after an order by hand, the view may do nothing until it is refreshed
+        again = true;
+        g_shellView->Refresh();
+        return;
+    } else SetOrder(now);
+    keep = again = false;
+    ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+    if (g_open) return;
+    Place();
+    ShowWindow(g_wnd, SW_SHOWNOACTIVATE); // cloaked: it reads the icons now, and not when it is opened
+    Paint();
+    RestLater(1500);
+    if (ready) return;
+    ready = true;
+    HideIcons();
+    PostMessageW(g_resident, WM_READY, 0, reinterpret_cast<LPARAM>(g_wnd));
+    SetTimer(g_wnd, TM_RECHECK, 5000, nullptr);              // a new Explorer may have been still listing its icons
+}
+
+static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_OPEN:
+        Open(static_cast<int>(wp), {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        return 0;
+    case WM_HOTKEY:                       // Esc
+    case WM_DISPLAYCHANGE:
+    case WM_CLOSE:                        // something was opened, or Alt+F4
+        Shut();
+        return 0;
+    case WM_LISTED:
+        Listed();
+        return 0;
+    case WM_CHANGED:
+        g_changed = false;
+        if (!g_open) RestLater(kRestMs);
+        if (!g_open || !Busy()) KeepOrder();                 // else when it is over: see Tick()
+        return 0;
+    case WM_TIMER:
+        if (wp == TM_TICK) { Tick(); return 0; }
+        KillTimer(h, wp);
+        if (wp == TM_START) Start();
+        else if (wp == TM_RECHECK) { Recheck(); CompareFolders(); }
+        else if (!g_open) { ShowWindow(h, SW_HIDE); Trim(); }
+        return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE) UnregisterHotKey(h, 1);            // from now on it hears Esc by itself
+        break;
+    case WM_SETFOCUS:
+        SetFocus(g_list);
+        return 0;
+    case WM_SETTINGCHANGE:                // the options of Explorer. Not the colours: Open() looks at them
+        if (lp && !lstrcmpiW(reinterpret_cast<const wchar_t*>(lp), L"Environment")) RenewEnvironment();
+        else if (g_view && !(lp && !lstrcmpiW(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet")))
+            SendMessageW(g_view, msg, wp, lp);
+        break;
+    case WM_END:
+        if (wp) ShowIcons();
+        Shut();
+        PostQuitMessage(0);
+        return 0;
+    case WM_ENDSESSION:
+        if (!wp) return 0;
+        Shut();
+        // COM cannot call Explorer from inside a sent message: another thread does it.
+        if (const HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
+                CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                ShowIcons();
+                return 0;
+            }, nullptr, 0, nullptr)) WaitForSingleObject(t, 3000);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
+    OleInitialize(nullptr);
+    if (wcsstr(args, L"--restore")) {     // both programs died with the icons hidden
+        for (int i = 0; i < 20 && !FindWindowW(L"Progman", nullptr); i++) Sleep(500);
+        if (!FindWindowW(APP, nullptr)) ShowIcons();
+        return 0;
+    }
+    g_resident = FindWindowW(APP, nullptr);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(g_resident, &pid);
+    const HANDLE resident = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!resident) return 0;              // started by hand: the program is the other one
+    RenewEnvironment();
+
+    // Copies and other work of the shell run in threads that hold this reference: it cannot end before them.
+    LONG references = 0;
+    IUnknown* self = nullptr;
+    if (SUCCEEDED(SHCreateThreadRef(&references, &self))) { SHSetThreadRef(self); SHSetInstanceExplorer(self); }
+
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = APP L".Drawer";
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassW(&wc);
+    g_monitor = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, APP, WS_POPUP | WS_CLIPCHILDREN, 0, 0,
+                            g_monitor.right, g_monitor.bottom, nullptr, nullptr, inst, nullptr);
+    if (!g_wnd) return 1;
+    HANDLE wait;
+    RegisterWaitForSingleObject(&wait, resident, [](void*, BOOLEAN) { PostMessageW(g_wnd, WM_END, TRUE, 0); }, nullptr,
+                                INFINITE, WT_EXECUTEONLYONCE);
+    Cloak(TRUE);
+    if (FAILED(SHGetDesktopFolder(&g_desk))) return 1;
+    Start();
+
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.message == WM_KEYDOWN && !ListView_GetEditControl(g_list)) {
+            if (m.wParam == VK_ESCAPE) { Shut(); continue; }                       // what the view leaves to its window
+            if (m.wParam == VK_F5) { g_shellView->Refresh(); continue; }
+            if (m.wParam == 'N' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) { NewFolder(); continue; }
+        }
+        if (g_shellView && g_shellView->TranslateAcceleratorW(&m) == S_OK) continue;
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+
+    SHSetInstanceExplorer(nullptr);
+    SHSetThreadRef(nullptr);
+    if (self) self->Release();
+    while (references > 0 && GetMessageW(&m, nullptr, 0, 0) != -1) { TranslateMessage(&m); DispatchMessageW(&m); }
+    // Else the next drawer may not be told of the changes in the folders, and the programs that hold menus of others would
+    // wait some minutes for this one.
+    if (g_shellView) g_shellView->DestroyViewWindow();
+    OleUninitialize();
+    ExitProcess(0);
+}

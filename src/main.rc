@@ -1,0 +1,19 @@
+#pragma code_page(65001)
+#define FILE_NAME "DesktopKangaroo.exe"
+#define FILE_TYPE VFT_APP
+#include "version.rc"
+
+1 RT_MANIFEST "app.manifest"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+STRINGTABLE
+BEGIN
+    IDS_EXIT   "E&xit and show the desktop icons"
+    IDS_FAILED "DesktopKangaroo has closed because its drawer keeps failing.\n\nThe icons of your desktop are visible again."
+END
+LANGUAGE LANG_SPANISH, SUBLANG_SPANISH_MODERN
+STRINGTABLE
+BEGIN
+    IDS_EXIT   "&Salir y mostrar los iconos del escritorio"
+    IDS_FAILED "DesktopKangaroo se ha cerrado porque su cajón falla una y otra vez.\n\nLos iconos de tu escritorio vuelven a estar visibles."
+END

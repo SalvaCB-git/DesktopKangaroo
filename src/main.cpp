@@ -1,0 +1,302 @@
+// DesktopKangaroo resident: notices the pointer at the top edge of a monitor where the desktop is in sight, and the
+// shortcut, and keeps the drawer alive. One thread and no polling: it sleeps until a message arrives or the drawer ends.
+#include "common.h"
+#include "resource.h"
+#include <ole2.h>
+#include <shellapi.h>
+
+constexpr DWORD kReopenMs = 200;          // closing under the pointer uncovers a strip: that is not a touch
+constexpr DWORD kSteadyMs = 60000;        // a drawer that lasted this long was working
+
+constexpr wchar_t kMutex[]      = L"Local\\" APP;
+constexpr wchar_t kStripClass[] = APP L".Strip";
+enum : UINT { WM_TRAYICON = WM_APP + 100 };
+
+static HWND   g_wnd;
+static HWND   g_strips[16];               // the top row of pixels of each monitor, right above the desktop
+static int    g_stripCount;
+static bool   g_touched;                  // the pointer is on a strip
+static HANDLE g_process;                  // the drawer
+static HWND   g_drawer;                   // its window, once it can be opened
+static int    g_wanted = -1;              // an Opener that came too early
+static DWORD  g_born, g_shutAt;
+static bool   g_failed;                   // the drawer does not work: tell the user
+static UINT   g_taskbarCreated;
+
+// ---------------------------------------------------------------- Drawer
+static HANDLE Run(const wchar_t* args) {
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
+    const wchar_t name[] = APP L".Drawer.exe";
+    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    while (n && exe[n - 1] != L'\\') n--;
+    if (!n || n + ARRAYSIZE(name) > MAX_PATH) return nullptr;
+    lstrcpyW(exe + n, name);
+    wsprintfW(cmd, L"\"%s\"%s", exe, args);
+    STARTUPINFOW si = {}; si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return nullptr;
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+static void EndDrawer(BOOL showIcons) {
+    if (g_drawer) PostMessageW(g_drawer, WM_END, showIcons, 0);
+    else if (g_process) TerminateProcess(g_process, 0);      // it was starting: it has nothing to finish
+    g_drawer = nullptr;
+}
+static void Launch() {
+    EndDrawer(FALSE);                     // the new one takes charge of the hidden icons
+    if (g_process) CloseHandle(g_process);
+    g_process = Run(L"");
+    g_born = GetTickCount();
+    if (g_process) return;
+    g_failed = true;
+    DestroyWindow(g_wnd);
+}
+static void Open(int how) {
+    if (!g_drawer) { g_wanted = how; return; }
+    POINT p; GetCursorPos(&p);
+    if (how == BY_KEYS) AllowSetForegroundWindow(GetProcessId(g_process));
+    PostMessageW(g_drawer, WM_OPEN, how, MAKELPARAM(p.x, p.y));
+}
+static void ShowIconsAgain() {            // only if the drawer could not do it
+    if (!RegRead(kAppKey, kHiddenVal, 0)) return;
+    if (const HANDLE p = Run(L" --restore")) { WaitForSingleObject(p, 5000); CloseHandle(p); }
+}
+
+// ---------------------------------------------------------------- Strips
+static HWND Desktop() { return FindWindowW(L"Progman", nullptr); }
+static bool IsStrip(HWND h) {
+    for (int i = 0; i < g_stripCount; i++) if (g_strips[i] == h) return true;
+    return false;
+}
+
+// Right above the desktop, wherever it is: under every window or, after Win+D, over them.
+static void Settle() {
+    const HWND desk = Desktop();
+    if (!desk) return;
+    int there = 0;
+    HWND above = GetWindow(desk, GW_HWNDPREV);
+    for (; above && IsStrip(above); above = GetWindow(above, GW_HWNDPREV)) there++;
+    if (there == g_stripCount) return;
+    for (int i = 0; i < g_stripCount; i++)
+        SetWindowPos(g_strips[i], above ? above : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+static void CALLBACK OnReorder(HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) {
+    if (h == GetDesktopWindow()) Settle();
+}
+static void FollowExplorer() {            // Win+D raises and lowers the desktop
+    static HWINEVENTHOOK hook;
+    if (hook) UnhookWinEvent(hook);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(Desktop(), &pid);
+    hook = !pid ? nullptr : SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, nullptr, OnReorder, pid, 0,
+                                            WINEVENT_OUTOFCONTEXT);
+}
+
+// Is the desktop what is seen under the pointer, and does the pointer stop there?
+static bool InSight() {
+    POINT p; GetCursorPos(&p);
+    HWND h = WindowFromPoint(p);
+    if (!IsStrip(h) || MonitorFromPoint({p.x, p.y - 1}, MONITOR_DEFAULTTONULL)) return false;     // on its way to a monitor above
+    const HWND desk = Desktop();
+    while ((h = GetWindow(h, GW_HWNDNEXT)) && h != desk) {
+        RECT r;                           // a window sent to the bottom is under the strip, but the edge is still its own
+        if (IsStrip(h) || !IsWindowVisible(h) || GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TRANSPARENT ||
+            !GetWindowRect(h, &r) || !PtInRect(&r, p)) continue;
+        Settle();
+        return false;
+    }
+    return true;
+}
+
+// Files dragged to the edge open the drawer too, and the drawer is where they are dropped.
+static struct : IDropTarget {
+    STDMETHODIMP QueryInterface(REFIID id, void** out) override {
+        *out = id == IID_IUnknown || id == IID_IDropTarget ? this : nullptr;
+        return *out ? S_OK : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 1; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP DragEnter(IDataObject*, DWORD, POINTL, DWORD* effect) override {
+        *effect = DROPEFFECT_NONE;
+        if (InSight()) Open(BY_DRAG);
+        return S_OK;
+    }
+    STDMETHODIMP DragOver(DWORD, POINTL, DWORD* effect) override { *effect = DROPEFFECT_NONE; return S_OK; }
+    STDMETHODIMP DragLeave() override { return S_OK; }
+    STDMETHODIMP Drop(IDataObject*, DWORD, POINTL, DWORD* effect) override { *effect = DROPEFFECT_NONE; return S_OK; }
+} g_dropTarget;
+
+static LRESULT CALLBACK StripProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_MOUSEMOVE:
+        if (!g_touched) {
+            g_touched = true;
+            TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
+            TrackMouseEvent(&t);
+            if (GetTickCount() - g_shutAt > kReopenMs && InSight()) Open(BY_MOUSE);
+        }
+        return 0;
+    case WM_MOUSELEAVE:
+        g_touched = false;
+        return 0;
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_DPICHANGED:                   // the drawer has the scale that the primary monitor had when it started
+        SetTimer(g_wnd, 1, 1000, nullptr);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+static void MakeStrips() {
+    for (int i = 0; i < g_stripCount; i++) { RevokeDragDrop(g_strips[i]); DestroyWindow(g_strips[i]); }
+    g_stripCount = 0;
+    g_touched = false;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, RECT* r, LPARAM) -> BOOL {
+        const HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, kStripClass, L"",
+                                       WS_POPUP, r->left, r->top, r->right - r->left, 1, nullptr, nullptr, nullptr, nullptr);
+        if (!h) return TRUE;
+        RegisterDragDrop(h, &g_dropTarget);
+        SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        g_strips[g_stripCount++] = h;
+        return g_stripCount < static_cast<int>(ARRAYSIZE(g_strips));
+    }, 0);
+    Settle();
+    FollowExplorer();
+}
+
+// ---------------------------------------------------------------- Notification icon
+static void TrayIcon(DWORD op) {
+    NOTIFYICONDATAW nid = {};
+    nid.cbSize = sizeof nid; nid.hWnd = g_wnd; nid.uID = 1;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAYICON;
+    nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);         // shortcut: a stock icon, until there is one of our own
+    lstrcpyW(nid.szTip, APP);
+    Shell_NotifyIconW(op, &nid);
+}
+static void TrayMenu() {
+    wchar_t text[64];
+    LoadStringW(nullptr, IDS_EXIT, text, 64);
+    const HMENU m = CreatePopupMenu();
+    AppendMenuW(m, 0, IDS_EXIT, text);
+    POINT p; GetCursorPos(&p);
+    SetForegroundWindow(g_wnd);
+    const UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, g_wnd, nullptr);
+    DestroyMenu(m);
+    if (cmd == IDS_EXIT) DestroyWindow(g_wnd);
+}
+
+// ---------------------------------------------------------------- Life cycle
+static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_HOTKEY:
+        Open(BY_KEYS);
+        return 0;
+    case WM_READY: {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(reinterpret_cast<HWND>(lp), &pid);
+        if (pid != GetProcessId(g_process)) return 0;        // one that has already been replaced
+        g_drawer = reinterpret_cast<HWND>(lp);
+        if (g_wanted == BY_KEYS || (g_wanted == BY_MOUSE && g_touched)) Open(g_wanted);
+        g_wanted = -1;
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+        return 0;
+    }
+    case WM_SHUT:
+        if (wp) g_shutAt = GetTickCount();
+        return 0;
+    case WM_TIMER:
+        KillTimer(h, wp);
+        [[fallthrough]];
+    case WM_RENEW:
+        Launch();
+        return 0;
+    case WM_DISPLAYCHANGE:
+        MakeStrips();
+        return 0;
+    case WM_TRAYICON:
+        if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_RBUTTONUP) TrayMenu();
+        return 0;
+    case WM_ENDSESSION:                   // the drawer hears it too, and shows the icons
+        if (wp) DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        TrayIcon(NIM_DELETE);
+        PostQuitMessage(0);
+        return 0;
+    }
+    if (msg == g_taskbarCreated && msg) { // a new Explorer, which does not tell the old drawer about changes in the files
+        MakeStrips();
+        TrayIcon(NIM_ADD);
+        SetTimer(h, 1, 1000, nullptr);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);    // WM_CLOSE ends up in WM_DESTROY
+}
+
+static bool CloseAndWait() {              // false if it is still running
+    const HWND w = FindWindowW(APP, nullptr);
+    if (!w) return true;
+    DWORD pid; GetWindowThreadProcessId(w, &pid);
+    const HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    PostMessageW(w, WM_CLOSE, 0, 0);
+    if (!p) return true;
+    const bool closed = WaitForSingleObject(p, 10000) == WAIT_OBJECT_0;
+    CloseHandle(p);
+    return closed;
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
+    if (wcsstr(args, L"--exit")) {        // used by the uninstaller
+        if (!CloseAndWait()) return 1;
+        ShowIconsAgain();
+        return 0;
+    }
+    if (FindWindowW(APP, nullptr)) return 0;
+    const HANDLE mutex = CreateMutexW(nullptr, FALSE, kMutex);
+    if (WaitForSingleObject(mutex, 5000) == WAIT_TIMEOUT) return 1;       // the previous one may be closing
+    OleInitialize(nullptr);
+
+    g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = APP;
+    RegisterClassW(&wc);
+    wc.lpfnWndProc = StripProc; wc.lpszClassName = kStripClass; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassW(&wc);
+    // Top-level window that is never shown: an HWND_MESSAGE one would not receive TaskbarCreated.
+    g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, APP, APP, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    if (!g_wnd) return 1;
+    TrayIcon(NIM_ADD);
+    RegisterHotKey(g_wnd, 1, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 'D');
+    MakeStrips();
+    Launch();
+
+    int deaths = 0;
+    for (MSG m = {}; m.message != WM_QUIT;) {
+        const DWORD count = g_process ? 1 : 0;
+        if (MsgWaitForMultipleObjects(count, &g_process, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 && count) {
+            g_drawer = nullptr;           // the drawer has died: start another, unless none of them lasts
+            deaths = GetTickCount() - g_born > kSteadyMs ? 1 : deaths + 1;
+            if (deaths < 4) Launch();
+            else {
+                CloseHandle(g_process);
+                g_process = nullptr;
+                g_failed = true;
+                DestroyWindow(g_wnd);
+            }
+        }
+        while (m.message != WM_QUIT && PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    }
+
+    EndDrawer(TRUE);
+    if (g_process) WaitForSingleObject(g_process, 3000);     // longer if it is copying something: it ends by itself
+    ShowIconsAgain();
+    ReleaseMutex(mutex);
+    if (g_failed) {
+        wchar_t text[256];
+        LoadStringW(nullptr, IDS_FAILED, text, 256);
+        MessageBoxW(nullptr, text, APP, MB_ICONWARNING);
+    }
+    return 0;
+}
