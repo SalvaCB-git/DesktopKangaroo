@@ -30,7 +30,7 @@ constexpr wchar_t kThemeKey[]       = L"Software\\Microsoft\\Windows\\CurrentVer
 constexpr wchar_t kRunOnceKey[]     = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
 
 enum : UINT_PTR { TM_START = 1, TM_RECHECK, TM_TICK, TM_REST, TM_SLEEP };
-enum : UINT { WM_LISTED = WM_APP + 100, WM_CHANGED };
+enum : UINT { WM_LISTED = WM_APP + 100, WM_CHANGED, WM_RENAME };
 
 struct CoFree { void operator()(void* p) const { CoTaskMemFree(p); } };
 using Keys = std::vector<std::wstring>;
@@ -254,14 +254,16 @@ static void SetOrder(Keys order) {
     g_order = std::move(order);
     WriteOrder();
 }
+static std::wstring KeyAt(int i) {
+    PITEMID_CHILD id = nullptr;
+    if (FAILED(g_folderView->Item(i, &id))) return {};
+    const std::wstring key = Key(Path(id));
+    CoTaskMemFree(id);
+    return key;
+}
 static Keys Selected() {
     Keys keys;
-    for (int i = -1; (i = ListView_GetNextItem(g_list, i, LVNI_SELECTED)) >= 0;) {
-        PITEMID_CHILD id = nullptr;
-        if (FAILED(g_folderView->Item(i, &id))) continue;
-        keys.push_back(Key(Path(id)));
-        CoTaskMemFree(id);
-    }
+    for (int i = -1; (i = ListView_GetNextItem(g_list, i, LVNI_SELECTED)) >= 0;) keys.push_back(KeyAt(i));
     return keys;
 }
 static void ApplyOrder() {                // what is new goes last
@@ -316,11 +318,53 @@ static void KeepOrder() {
     g_shown = now;
     if (g_order != saved) WriteOrder();
 }
+// The view closes the box of a rename when an icon moves, and what was written is lost, or it becomes the name half written.
+// It opens another box or not. So what is written is kept, and Rename() puts it back.
+static HWND g_box;
+static std::wstring g_renamed;            // the item
+static wchar_t g_name[MAX_PATH];          // what was written
+static DWORD g_caret;
+static void Rename() {
+    if (!ListView_GetEditControl(g_list) && !g_renamed.empty())
+        for (int i = ListView_GetItemCount(g_list); i--;) if (KeyAt(i) == g_renamed) ListView_EditLabel(g_list, i);
+    const HWND box = ListView_GetEditControl(g_list);
+    if (box == g_box) return;
+    if (*g_name) {                        // now that it can be seen: before, the list does not take it for a change
+        SetWindowTextW(box, g_name);
+        SendMessageW(box, EM_SETSEL, g_caret, g_caret);
+    }
+    g_box = box;                          // from now on, what changes in it is what the user writes
+}
+static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    const UINT code = msg == WM_NOTIFY ? reinterpret_cast<NMHDR*>(lp)->code : 0;
+    const bool later = code == LVN_BEGINLABELEDITW && g_placing;           // not at each step: Rename() opens it after the last one
+    bool byView = false;                  // and not by the user, with a key, a click or by going to another window
+    if (code == LVN_ENDLABELEDITW) {
+        byView = g_open && GetFocus() == ListView_GetEditControl(g_list);
+        for (const int key : {VK_RETURN, VK_TAB, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON}) byView = byView && GetKeyState(key) >= 0;
+        byView = byView || g_placing;
+        if (byView) reinterpret_cast<NMLVDISPINFOW*>(lp)->item.pszText = nullptr;          // nothing to rename
+        else g_renamed.clear();
+    }
+    const LRESULT result = later ? TRUE : DefSubclassProc(h, msg, wp, lp);
+    const bool opens = later || (code == LVN_BEGINLABELEDITW && !result);
+    if (opens) {
+        const std::wstring key = KeyAt(reinterpret_cast<NMLVDISPINFOW*>(lp)->item.iItem);
+        if (key != g_renamed) *g_name = 0;
+        g_renamed = key;
+    }
+    if (opens || byView) PostMessageW(g_wnd, WM_RENAME, 0, 0);
+    return byView ? FALSE : result;
+}
 static LRESULT CALLBACK ListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     // The view does not tell when it goes back to its own order, but before that it always stops the drawing of the list.
     if (msg == WM_SETREDRAW && !wp) Changed();
     // The view leaves its window inactive while something is dragged from it: Esc would close the drawer and not cancel the drag.
     if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) SetForegroundWindow(g_wnd);
+    if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE && reinterpret_cast<HWND>(lp) == g_box) {
+        GetWindowTextW(g_box, g_name, MAX_PATH);
+        SendMessageW(g_box, EM_GETSEL, 0, reinterpret_cast<LPARAM>(&g_caret));
+    }
     return DefSubclassProc(h, msg, wp, lp);
 }
 
@@ -453,6 +497,7 @@ static bool MakeView() {
     g_list = FindWindowExW(g_view, nullptr, L"SysListView32", nullptr);
     if (!ok || !g_list) return false;
     SetWindowSubclass(g_list, ListProc, 1, 0);
+    SetWindowSubclass(g_view, ViewProc, 1, 0);
     g_folderView->SetViewModeAndIconSize(FVM_ICON, g_iconSize);
     g_shellView->UIActivate(SVUIA_ACTIVATE_NOFOCUS);
     Theme();
@@ -533,6 +578,7 @@ static void Shut() {
         for (const std::wstring& key : g_order) if (Has(g_shown, key) || PathFileExistsW(Whole(key).c_str())) order.push_back(key);
         SetOrder(std::move(order));
     }
+    g_renamed.clear();
     if (!ByHand()) ApplyOrder();          // the user has sorted: from now on what is new goes last
     Trim();
     RestLater(kRestMs);
@@ -651,10 +697,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LISTED:
         Listed();
         return 0;
+    case WM_RENAME:
+        Rename();
+        return 0;
     case WM_CHANGED:
         g_changed = false;
         if (!g_open) RestLater(kRestMs);
-        if (g_open && Busy()) g_busy = true;                 // when it is over: see Tick()
+        if (g_open && Busy() && !ListView_GetEditControl(g_list)) g_busy = true;                 // when it is over: see Tick()
         else KeepOrder();
         return 0;
     case WM_TIMER:
