@@ -312,9 +312,11 @@ static void KeepOrder() {
     g_shown = std::move(now);
     if (g_order != saved) WriteOrder();
 }
-// The view does not tell when it goes back to its own order, but before that it always stops the drawing of the list.
 static LRESULT CALLBACK ListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    // The view does not tell when it goes back to its own order, but before that it always stops the drawing of the list.
     if (msg == WM_SETREDRAW && !wp) Changed();
+    // The view leaves its window inactive while something is dragged from it: Esc would close the drawer and not cancel the drag.
+    if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) SetForegroundWindow(g_wnd);
     return DefSubclassProc(h, msg, wp, lp);
 }
 
@@ -512,6 +514,7 @@ static void Paint() { RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW
 static void Shut() {
     if (!g_open) return;
     g_open = false;
+    EndMenu();                            // the shortcut works with a menu open too
     KillTimer(g_wnd, TM_TICK);
     UnregisterHotKey(g_wnd, 1);
     PostMessageW(g_resident, WM_SHUT, Inside(), 0);          // before the strip is uncovered
