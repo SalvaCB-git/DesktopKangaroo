@@ -47,18 +47,21 @@ static IFolderView2* g_folderView;
 static std::wstring  g_dirs[2];           // the desktop folders, the user's and the public one, with a final backslash
 static Keys g_order;                      // as the user left it. What is gone keeps its place until the drawer closes
 static Keys g_shown;                      // what the view has
+static Keys g_new;                        // what has come since it was last opened
 static Keys g_extra;                      // what the real desktop shows and is not in those folders, like the Recycle Bin
 static int  g_iconSize = 48;
 static RECT g_monitor;                    // where it is open, or was
 static enum { LISTING, LISTED, SETTLED } g_state;            // LISTING: the view is being filled and not everything is there
-static bool g_dragged;                    // the user may have changed the order
+static bool g_dragged;                    // something is being dragged from the view
 static bool g_changed;                    // something may have changed: a WM_CHANGED is on its way
+static bool g_placing;                    // ApplyOrder() is moving the icons, and not the view
+static bool g_busy;                       // it is, or was: see Busy(). What changes meanwhile is looked at when it is over
 static bool g_open;
 static bool g_over;                       // told to end
 static bool g_pinned;                     // opened with the keyboard: it waits for the pointer to come
 static UINT g_away;                       // milliseconds that the pointer has been out
 
-static void Changed() { if (!g_changed) g_changed = PostMessageW(g_wnd, WM_CHANGED, 0, 0); }
+static void Changed() { if (!g_changed && !g_placing) g_changed = PostMessageW(g_wnd, WM_CHANGED, 0, 0); }
 static void RestLater(UINT ms) { SetTimer(g_wnd, TM_REST, ms, nullptr); SetTimer(g_wnd, TM_SLEEP, kSleepMs, nullptr); }
 
 // ---------------------------------------------------------------- What the desktop holds
@@ -281,36 +284,36 @@ static void ApplyOrder() {                // what is new goes last
     }
     if (ids.empty()) return;
     POINT first = {};
-    g_changed = true;                     // not by the view: it does not need to be checked
+    g_placing = true;
     if (!ByHand()) g_folderView->SelectAndPositionItems(1, &ids.back(), &first, SVSI_POSITIONITEM);   // it is by hand once one moves
     g_folderView->SelectAndPositionItems(static_cast<UINT>(ids.size()), ids.data(), places.data(), SVSI_POSITIONITEM);
-    g_changed = false;
+    g_placing = false;
+}
+// The view has just put something where the user left it: what was dragged inside, or what was dropped from outside and has come.
+// Its number counts and not what is beside it, because the view may have gone back to its own order right before.
+// shortcut: then what was dropped may end one place to the left, ask the view for the drop point if that is ever noticed.
+static void Moved() {
+    if (g_state != SETTLED || !ByHand()) return;
+    const Keys now = Seen(), moved = g_dragged ? Selected() : g_new;
+    Keys order = Without(g_order, moved), seen = Common(order, now);
+    for (size_t i = 0; i < now.size(); i++) {
+        if (Has(order, now[i])) continue;
+        order.insert(i ? std::find(order.begin(), order.end(), seen[i - 1]) + 1 : order.begin(), now[i]);
+        seen.insert(seen.begin() + i, now[i]);
+    }
+    SetOrder(std::move(order));
 }
 // After a change. The list inside the view has an order of its own and goes back to it now and then, so the saved one rules.
 // What is gone keeps its place there, because many programs save a file by deleting it and renaming another.
 static void KeepOrder() {
     if (g_state != SETTLED) return;
-    Keys now = Seen();
-    const Keys saved = g_order, gone = Without(g_shown, now), fresh = Without(now, g_order);
-    const auto rank = [](const std::wstring& key) { return std::find(g_order.begin(), g_order.end(), key) - g_order.begin(); };
-    if (g_dragged && ByHand() && gone.empty() && fresh.empty()) {             // the user may have done it, if the rest is as it was
-        const Keys rest = Without(now, Selected());
-        if (rest == Common(g_order, rest)) g_order = now;
-    }
     g_dragged = false;
+    const Keys now = Seen(), saved = g_order, gone = Without(g_shown, now), fresh = Without(now, g_order);
     if (gone.size() == fresh.size())      // renamed
-        for (size_t i = 0; i < gone.size(); i++) g_order.insert(g_order.begin() + rank(gone[i]), fresh[i]);
-    if (Common(now, g_order) != Common(g_order, now)) {
-        ApplyOrder();
-        now = Seen();
-    }
-    ptrdiff_t place = 0;                  // what is new is last, or where it was dropped
-    for (const std::wstring& key : now) {
-        ptrdiff_t at = rank(key);
-        if (at == static_cast<ptrdiff_t>(g_order.size())) g_order.insert(g_order.begin() + (at = place), key);
-        place = at + 1;
-    }
-    g_shown = std::move(now);
+        for (size_t i = 0; i < gone.size(); i++) g_order.insert(std::find(g_order.begin(), g_order.end(), gone[i]), fresh[i]);
+    else for (Keys* list : {&g_order, &g_new}) list->insert(list->end(), fresh.begin(), fresh.end());
+    if (now != Common(g_order, now)) ApplyOrder();
+    g_shown = now;
     if (g_order != saved) WriteOrder();
 }
 static LRESULT CALLBACK ListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
@@ -390,6 +393,7 @@ static struct Host : IShellBrowser, IServiceProvider, ICommDlgBrowser2, IDispatc
     STDMETHODIMP Invoke(DISPID id, REFIID, LCID, WORD, DISPPARAMS*, VARIANT*, EXCEPINFO*, UINT*) override {
         switch (id) {
         case DISPID_BEGINDRAG: g_dragged = true; break;
+        case DISPID_ORDERCHANGED: if (!g_placing) Moved(); break;              // not told when the view goes back to its own order
         case DISPID_INITIALENUMERATIONDONE: g_state = LISTING; break;          // despite its name, it comes first
         case DISPID_FILELISTENUMDONE: g_state = LISTED; PostMessageW(g_wnd, WM_LISTED, 0, 0); break;
         case DISPID_CONTENTSCHANGED:
@@ -546,6 +550,7 @@ static void Open(int how, POINT at) {
     GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
     g_monitor = mi.rcMonitor;
     g_open = true;
+    g_new.clear();
     g_pinned = how == BY_KEYS;
     g_away = 0;
     Theme();
@@ -563,10 +568,9 @@ static void Open(int how, POINT at) {
 }
 // Only while it is open. No message tells that the pointer left during a drag, in a menu or over the scroll bar.
 static void Tick() {
-    static bool busy;
-    if (Busy()) { busy = true; g_away = 0; return; }
-    if (busy) KeepOrder();
-    busy = false;
+    if (Busy()) { g_busy = true; g_away = 0; return; }
+    if (g_busy) KeepOrder();
+    g_busy = false;
     Tidy();
     Place();
     const bool inside = Inside();
@@ -650,7 +654,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CHANGED:
         g_changed = false;
         if (!g_open) RestLater(kRestMs);
-        if (!g_open || !Busy()) KeepOrder();                 // else when it is over: see Tick()
+        if (g_open && Busy()) g_busy = true;                 // when it is over: see Tick()
+        else KeepOrder();
         return 0;
     case WM_TIMER:
         if (wp == TM_TICK) { Tick(); return 0; }
