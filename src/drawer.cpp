@@ -19,6 +19,7 @@ constexpr UINT kTickMs  = 100;            // while it is open: how often it look
 constexpr UINT kAwayMs  = 300;            // how long the pointer must be out to close it
 constexpr UINT kRestMs  = 20000;          // the shell goes on touching memory for some seconds after closing, and again when
 constexpr UINT kSleepMs = 90000;          // it ends its idle threads: give it back after each
+constexpr int  kMaxMoves = 300;           // to a monitor with another scale: then another drawer takes its place. See Place()
 constexpr LONG kMaxRows = 2;              // the rest scrolls
 constexpr LONG kMinColumns = 4;           // with fewer icons there is still room to drop something and for the menu
 constexpr int  kMinIcon = 33;             // the small ones of the desktop are of 32, but here those have the name beside
@@ -69,6 +70,7 @@ static bool g_forced;                     // the shortcut has brought it over a 
 static HWINEVENTHOOK g_fronts;            // while it is pinned above
 static bool g_dropped;                    // the list of downloads was open when its button was pressed. Now it has closed by itself
 static bool g_over;                       // told to end
+static int g_moves;                       // from one scale to another
 static int  g_opener;                     // an Opener, until the pointer comes to the panel. Then, -1
 static UINT g_away;                       // milliseconds that the pointer has been out
 
@@ -711,9 +713,12 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
     static LONG above;
     POINT cell = {100, 100};
     int n = 0;
-    // First of all in its monitor: there the view takes the scale of that one
-    if (MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONULL) != MonitorFromRect(&g_monitor, MONITOR_DEFAULTTONEAREST))
+    // First of all in its monitor: there the view takes the scale of that one. Each time Windows leaves behind some pictures, 36 KB
+    if (MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONULL) != MonitorFromRect(&g_monitor, MONITOR_DEFAULTTONEAREST)) {
+        const UINT scale = GetDpiForWindow(g_wnd);
         SetWindowPos(g_wnd, nullptr, g_monitor.left, g_monitor.top, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
+        g_moves += GetDpiForWindow(g_wnd) != scale;
+    }
     g_folderView->GetSpacing(&cell);
     g_folderView->ItemCount(SVGIO_ALLVIEW, &n);
     const LONG screen = g_monitor.right - g_monitor.left, side = cell.x / 2, gap = cell.x / 9;
@@ -1020,6 +1025,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (!g_open) {
             if (!g_pinned) ShowWindow(h, SW_HIDE);
             Trim();
+            if (wp == TM_SLEEP && !g_pinned && g_moves >= kMaxMoves) { g_moves = 0; PostMessageW(g_resident, WM_RENEW, 0, 0); }
         }
         return 0;
     case WM_ACTIVATE:
