@@ -202,7 +202,7 @@ static LRESULT DrawRow(const NMCUSTOMDRAW& d) {
     f.cut = whole.right > r.right;
     DrawTextW(d.hdc, f.shown.c_str(), -1, &r, how);
     r.top += t.tmHeight;
-    if (!HighContrast()) SetTextColor(d.hdc, RGB(160, 160, 160));
+    if (!HighContrast()) SetTextColor(d.hdc, SoftColour());
     DrawTextW(d.hdc, When(f.when).c_str(), -1, &r, how);
     SelectObject(d.hdc, font);
     return CDRF_SKIPDEFAULT;

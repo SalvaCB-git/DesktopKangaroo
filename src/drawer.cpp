@@ -3,6 +3,7 @@
 #include "common.h"
 #include "downloads.h"
 #include "look.h"
+#include "player.h"
 #include "resource.h"
 #include <windowsx.h>
 #include <exdisp.h>
@@ -77,6 +78,7 @@ static UINT g_away;                       // milliseconds that the pointer has b
 static void Changed() { if (!g_changed && !g_placing) g_changed = PostMessageW(g_wnd, WM_CHANGED, 0, 0); }
 static void RestLater(UINT ms) { SetTimer(g_wnd, TM_REST, ms, nullptr); SetTimer(g_wnd, TM_SLEEP, kSleepMs, nullptr); }
 static void Wake();
+static bool Ours(HWND h) { return GetWindowThreadProcessId(h, nullptr) == GetCurrentThreadId(); }
 static bool Raised() { return GetWindowLongW(g_wnd, GWL_EXSTYLE) & WS_EX_TOPMOST; }      // always, but when it is behind the windows
 
 // ---------------------------------------------------------------- What the desktop holds
@@ -625,8 +627,6 @@ static struct : IDropTarget {
 } g_toDownloads;
 static void MakeBar() {
     g_bar = MakeToolbar(g_wnd, TBSTYLE_TOOLTIPS);
-    const HWND tips = reinterpret_cast<HWND>(SendMessageW(g_bar, TB_GETTOOLTIPS, 0, 0));
-    SetWindowLongW(tips, GWL_STYLE, GetWindowLongW(tips, GWL_STYLE) | TTS_ALWAYSTIP);        // opened by the mouse, it is not the active window
     AddButton(g_bar, IDS_PIN, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_CHECK);
     AddButton(g_bar, IDS_DOWNLOADS, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_BUTTON);
     AddButton(g_bar, IDS_SPARE, TBSTATE_WRAP, BTNS_BUTTON);
@@ -717,7 +717,10 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
     if (MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONULL) != MonitorFromRect(&g_monitor, MONITOR_DEFAULTTONEAREST)) {
         const UINT scale = GetDpiForWindow(g_wnd);
         SetWindowPos(g_wnd, nullptr, g_monitor.left, g_monitor.top, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
-        g_moves += GetDpiForWindow(g_wnd) != scale;
+        if (GetDpiForWindow(g_wnd) != scale) {
+            g_moves++;
+            SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);     // the view would wait a quarter of a second to paint again
+        }
     }
     g_folderView->GetSpacing(&cell);
     g_folderView->ItemCount(SVGIO_ALLVIEW, &n);
@@ -772,6 +775,7 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
     }
     SetWindowPos(g_bar, HWND_TOP, (side - button) / 2, (height - kButtons * button) / 2, button, kButtons * button, SWP_NOACTIVATE);
     SetWindowPos(g_wnd, nullptr, g_monitor.left + (screen - width) / 2, g_monitor.top + gap, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    Player::Follow();
 }
 static void Paint() { RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW); }
 
@@ -779,6 +783,7 @@ static void TellPin() { PostMessageW(g_resident, WM_PIN, g_pinned, MAKELPARAM(g_
 static void Shut() {
     if (!g_open) return;
     Downloads::Close();
+    Player::Close();
     g_open = false;
     KillTimer(g_wnd, TM_TICK);
     RestLater(kRestMs);
@@ -863,7 +868,7 @@ static void Open(int how, POINT at) {
     GetMonitorInfoW(MonitorFromPoint(g_at, MONITOR_DEFAULTTONEAREST), &mi);
     g_monitor = mi.rcMonitor;
     g_open = true;
-    if (const HWND front = GetForegroundWindow(); front != g_wnd && front != Downloads::g_wnd) g_front = front;
+    if (const HWND front = GetForegroundWindow(); !Ours(front)) g_front = front;
     g_new.clear();
     g_opener = how;
     g_away = 0;
@@ -881,13 +886,14 @@ static void Open(int how, POINT at) {
     if (how == BY_MOUSE) RegisterHotKey(g_wnd, 1, MOD_NOREPEAT, VK_ESCAPE);          // it does not have the focus
     SetTimer(g_wnd, TM_TICK, kTickMs, nullptr);
     LookAgain();
+    if (how < PINNED_BEHIND) Player::Open(g_wnd);            // else nobody has come yet
 }
 static void Wake() {                      // pinned, it only works while it is used or something changes
     if (!g_pinned) return;
     if (!g_open || !Raised()) g_away = 0;
     if (g_open) return;
     g_open = true;
-    if (const HWND front = GetForegroundWindow(); front != g_wnd && front != Downloads::g_wnd) g_front = front;
+    if (const HWND front = GetForegroundWindow(); !Ours(front)) g_front = front;
     g_new.clear();
     Theme();
     SetTimer(g_wnd, TM_TICK, kTickMs, nullptr);
@@ -902,12 +908,14 @@ static void Tick() {
     POINT p; GetCursorPos(&p);
     RECT r; GetWindowRect(g_wnd, &r);
     r.top = g_monitor.top;                // the gap above is not outside
+    if (IsWindowVisible(Player::g_wnd)) { RECT s; GetWindowRect(Player::g_wnd, &s); r.bottom = s.bottom; }     // nor that above the strip
     const bool inside = PtInRect(&r, p);
     if (inside) g_opener = -1;
     // Until the pointer comes, it waits: while it has the focus, or while the pointer is beside it, on its way from the edge
-    const bool waits = g_opener == BY_KEYS ? GetForegroundWindow() == g_wnd
+    const bool waits = g_opener == BY_KEYS ? Ours(GetForegroundWindow())
                                            : g_opener >= 0 && PtInRect(&g_monitor, p) && p.y < r.bottom;
-    if (Downloads::g_wnd || (Raised() && (inside || waits))) g_away = 0;                     // behind the windows it only counts what comes to it: see Wake()
+    // Behind the windows it only counts what comes to it: see Wake(). Or that the pointer rests there, while the strip is seen
+    if (Downloads::g_wnd || (Raised() ? inside || waits : IsWindowVisible(Player::g_wnd) && Ours(WindowFromPoint(p)))) g_away = 0;
     else if ((g_away += kTickMs) >= kAwayMs) Shut();
 }
 
@@ -1130,14 +1138,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
 
     MSG m;
     while (!g_over && GetMessageW(&m, nullptr, 0, 0) > 0) {
-        if (Downloads::Mine(m)) continue;
+        if (Downloads::Mine(m) || Player::Mine(m)) continue;
         if ((m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST) || (m.message >= WM_MOUSEFIRST && m.message <= WM_MOUSELAST)) {
             const bool slept = !g_open;
             Wake();
             if (slept && g_open) LookAgain();
+            if (g_open && !Player::g_wnd) Player::Open(g_wnd);
         }
         if (m.message == WM_KEYDOWN && !ListView_GetEditControl(g_list)) {
-            if (m.wParam == VK_TAB) { SetFocus(GetFocus() == g_bar ? g_list : g_bar); continue; }
+            if (m.wParam == VK_TAB) {
+                if (GetFocus() != g_bar) SetFocus(g_bar);
+                else if (!Player::Focus()) SetFocus(g_list);
+                continue;
+            }
             if (m.wParam == VK_ESCAPE) { Shut(); continue; }                       // what the view leaves to its window
             if (m.wParam == VK_F5) { g_shellView->Refresh(); continue; }
             if (m.wParam == 'N' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) { NewFolder(); continue; }
