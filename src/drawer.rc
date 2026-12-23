@@ -1,5 +1,20 @@
+#pragma code_page(65001)
 #define FILE_NAME "DesktopKangaroo.Drawer.exe"
 #define FILE_TYPE VFT_APP
 #include "version.rc"
+#include "resource.h"
 
 1 RT_MANIFEST "drawer.manifest"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+STRINGTABLE
+BEGIN
+    IDS_PIN    "Pin to the desktop"
+    IDS_SPARE  "Not in use yet"
+END
+LANGUAGE LANG_SPANISH, SUBLANG_SPANISH_MODERN
+STRINGTABLE
+BEGIN
+    IDS_PIN    "Fijar en el escritorio"
+    IDS_SPARE  "Sin función todavía"
+END

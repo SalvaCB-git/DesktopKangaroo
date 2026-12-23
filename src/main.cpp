@@ -18,6 +18,8 @@ static UINT   g_scale;                    // of the primary monitor
 static bool   g_touched;                  // the pointer is on a strip
 static HANDLE g_process;                  // the drawer
 static HWND   g_drawer;                   // its window, once it can be opened
+static bool   g_pinned;                   // it stays on the desktop when nobody uses it. A new drawer goes on in its place
+static LPARAM g_pinnedAt;
 static HANDLE g_next;                     // the drawer that will take its place, while it starts
 static int    g_wanted = -1;              // an Opener that came too early
 static DWORD  g_born;
@@ -81,16 +83,19 @@ static bool IsStrip(HWND h) {
     return false;
 }
 
-// Right above the desktop, wherever it is: under every window or, after Win+D, over them.
+// Right above the desktop, wherever it is: under every window or, after Win+D, over them. The drawer too, if it is pinned and nobody
+// is using it.
 static void Settle() {
     const HWND desk = Desktop();
     if (!desk) return;
+    const HWND pinned = g_pinned && !(GetWindowLongW(g_drawer, GWL_EXSTYLE) & WS_EX_TOPMOST) ? g_drawer : nullptr;
     int there = 0;
     HWND above = GetWindow(desk, GW_HWNDPREV);
-    for (; above && IsStrip(above); above = GetWindow(above, GW_HWNDPREV)) there++;
-    if (there == g_stripCount) return;
+    for (; above && (IsStrip(above) || above == pinned); above = GetWindow(above, GW_HWNDPREV)) there++;
+    if (there == g_stripCount + !!pinned) return;
     for (int i = 0; i < g_stripCount; i++)
         SetWindowPos(g_strips[i], above ? above : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (pinned) SetWindowPos(pinned, g_strips[0], 0, 0, 0, 0, kOrderOnly | SWP_ASYNCWINDOWPOS);
 }
 static void CALLBACK OnReorder(HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) {
     if (h == GetDesktopWindow()) Settle();
@@ -223,11 +228,17 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         Settle();                         // now there is an Explorer that answers: at the start it may be too busy, or not be there
         FollowExplorer();
         TrayIcon(NIM_ADD);
+        if (g_pinned) PostMessageW(g_drawer, WM_OPEN, BY_PIN, g_pinnedAt);
         if (g_wanted == BY_KEYS || (g_wanted == BY_MOUSE && g_touched)) Open(g_wanted);
         g_wanted = -1;
         SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
         return 0;
     }
+    case WM_PIN:
+        g_pinned = wp;
+        g_pinnedAt = lp;
+        Settle();
+        return 0;
     case WM_TIMER:
         KillTimer(h, wp);
         [[fallthrough]];

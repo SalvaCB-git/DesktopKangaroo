@@ -1,6 +1,7 @@
 // DesktopKangaroo drawer: the shell's own view of the desktop, in a panel at the top of a monitor. It is kept ready, hidden
 // and trimmed between uses. While it runs, the desktop hides its icons with the option that Windows has for that.
 #include "common.h"
+#include "resource.h"
 #include <windowsx.h>
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -10,6 +11,7 @@
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <uxtheme.h>
+#include <vsstyle.h>
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -22,6 +24,7 @@ constexpr UINT kSleepMs = 90000;          // it ends its idle threads: give it b
 constexpr LONG kMaxRows = 2;              // the rest scrolls
 constexpr LONG kMinColumns = 4;           // with fewer icons there is still room to drop something and for the menu
 constexpr int  kMinIcon = 33;             // the small ones of the desktop are of 32, but here those have the name beside
+constexpr int  kButtons = 3;              // at the left. For now only the first one does something
 
 constexpr wchar_t kOrderVal[] = L"Order", kSizeVal[] = L"IconSize";
 constexpr wchar_t kSystemIconsKey[] = EXPLORER_KEY L"\\HideDesktopIcons\\NewStartPanel";
@@ -42,7 +45,7 @@ struct Item {
     POINT at;
 };
 
-static HWND g_wnd, g_resident, g_view, g_list;
+static HWND g_wnd, g_resident, g_view, g_list, g_bar;
 static HWND g_front;                      // who had the focus when it was opened
 static IShellFolder* g_desk;
 static IShellView*   g_shellView;
@@ -54,8 +57,10 @@ static Keys g_new;                        // what has come since it was last ope
 static Keys g_extra;                      // what the real desktop shows and is not in those folders, like the Recycle Bin
 static int  g_iconSize = 48;
 static RECT g_monitor;                    // where it is open, or was
+static POINT g_at;                        // the point of it where it was opened: with the pin, the monitor may go away and come back
 static POINT g_margin;                    // of the list, at the left and at the top. For the view it always begins at the corner
 static COLORREF g_back, g_text;           // black is glass: what GDI paints has no opacity
+static HFONT g_glyphs;                    // for the buttons
 static bool g_dark;                       // the menus and the tips
 static bool g_themed;                     // everything has its colours
 static bool g_theming;                    // Theme() is changing the scroll bar of the list, and not its icons
@@ -64,13 +69,16 @@ static bool g_dragged;                    // something is being dragged from the
 static bool g_changed;                    // something may have changed: a WM_CHANGED is on its way
 static bool g_placing;                    // ApplyOrder() is moving the icons, and not the view
 static bool g_busy;                       // it is, or was: see Busy(). What changes meanwhile is looked at when it is over
-static bool g_open;
+static bool g_open;                       // someone is using it: Tick() runs
+static bool g_pinned;                     // when nobody uses it, it stays on the desktop, behind the windows, and does not hide
 static bool g_over;                       // told to end
 static int  g_opener;                     // an Opener, until the pointer comes to the panel. Then, -1
 static UINT g_away;                       // milliseconds that the pointer has been out
 
 static void Changed() { if (!g_changed && !g_placing) g_changed = PostMessageW(g_wnd, WM_CHANGED, 0, 0); }
 static void RestLater(UINT ms) { SetTimer(g_wnd, TM_REST, ms, nullptr); SetTimer(g_wnd, TM_SLEEP, kSleepMs, nullptr); }
+static void Wake();
+static bool Raised() { return GetWindowLongW(g_wnd, GWL_EXSTYLE) & WS_EX_TOPMOST; }      // always, but when it is pinned and behind
 
 // ---------------------------------------------------------------- What the desktop holds
 static std::wstring KnownFolder(REFKNOWNFOLDERID id) {
@@ -385,6 +393,7 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     }
     const bool opens = later || (code == LVN_BEGINLABELEDITW && !result);
     if (opens) {
+        Wake();
         const std::wstring key = KeyAt(reinterpret_cast<NMLVDISPINFOW*>(lp)->item.iItem);
         if (key != g_renamed) *g_name = 0;
         g_renamed = key;
@@ -397,7 +406,8 @@ static LRESULT CALLBACK ListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     if (msg == WM_SETREDRAW && !wp) Changed();
     if (msg == WM_THEMECHANGED) {
         if (g_theming) return 0;
-        g_themed = false;                 // the user has changed something in Windows: all again when it opens
+        g_themed = false;                 // the user has changed something in Windows: all again when it opens, or now if it is pinned
+        Changed();
     }
     // The view leaves its window inactive while something is dragged from it: Esc would close the drawer and not cancel the drag.
     if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) SetForegroundWindow(g_wnd);
@@ -537,8 +547,46 @@ static void Theme() {                     // glass, like the Start menu, with wh
         SetWindowTheme(g_list, L"DarkMode_Explorer", nullptr);
         g_theming = false;
     }
-    SetWindowTheme(ListView_GetToolTips(g_list), g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+    for (const HWND tips : {ListView_GetToolTips(g_list), reinterpret_cast<HWND>(SendMessageW(g_bar, TB_GETTOOLTIPS, 0, 0))})
+        SetWindowTheme(tips, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+    InvalidateRect(g_bar, nullptr, TRUE);
     g_themed = true;
+}
+static void MakeBar() {
+    g_bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, nullptr, WS_CHILD | WS_VISIBLE | CCS_NODIVIDER | CCS_NORESIZE | CCS_NOPARENTALIGN |
+                            TBSTYLE_FLAT | TBSTYLE_LIST | TBSTYLE_TOOLTIPS, 0, 0, 0, 0, g_wnd, nullptr, nullptr, nullptr);
+    SendMessageW(g_bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    SendMessageW(g_bar, TB_SETEXTENDEDSTYLE, 0, TBSTYLE_EX_MIXEDBUTTONS | TBSTYLE_EX_DOUBLEBUFFER);        // their names are only seen in the tips
+    SendMessageW(g_bar, TB_SETBITMAPSIZE, 0, 0);
+    SendMessageW(g_bar, TB_SETPADDING, 0, 0);                // else they would not be as small as with small icons
+    const HWND tips = reinterpret_cast<HWND>(SendMessageW(g_bar, TB_GETTOOLTIPS, 0, 0));
+    SetWindowLongW(tips, GWL_STYLE, GetWindowLongW(tips, GWL_STYLE) | TTS_ALWAYSTIP);        // opened by the mouse, it is not the active window
+    for (int i = 0; i < kButtons; i++) {
+        wchar_t name[64];
+        LoadStringW(nullptr, i ? IDS_SPARE : IDS_PIN, name, 64);
+        const TBBUTTON button = {I_IMAGENONE, IDS_PIN + i, static_cast<BYTE>(i ? TBSTATE_WRAP : TBSTATE_WRAP | TBSTATE_ENABLED),
+                                 BTNS_CHECK, {}, 0, reinterpret_cast<INT_PTR>(name)};
+        SendMessageW(g_bar, TB_ADDBUTTONSW, 1, reinterpret_cast<LPARAM>(&button));
+    }
+}
+static LRESULT DrawButton(const NMCUSTOMDRAW& d) {           // with the light that the icons have
+    if (d.dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_NOTIFYITEMDRAW;
+    const bool on = d.uItemState & CDIS_CHECKED, lit = on || d.uItemState & CDIS_HOT, glass = !HighContrast();
+    RECT r = d.rc;
+    SetDCBrushColor(d.hdc, lit && !glass ? GetSysColor(COLOR_HIGHLIGHT) : g_back);
+    FillRect(d.hdc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    if (lit && glass) {
+        const HTHEME look = OpenThemeData(nullptr, L"Desktop::ListView");
+        DrawThemeBackground(look, d.hdc, LVP_LISTITEM, on ? LISS_SELECTED : LISS_HOT, &r, nullptr);
+        CloseThemeData(look);
+    }
+    const bool off = d.uItemState & CDIS_DISABLED;
+    SetTextColor(d.hdc, off ? glass ? RGB(96, 96, 96) : GetSysColor(COLOR_GRAYTEXT) : lit && !glass ? GetSysColor(COLOR_HIGHLIGHTTEXT) : g_text);
+    SetBkMode(d.hdc, TRANSPARENT);
+    SelectObject(d.hdc, g_glyphs);
+    for (const wchar_t* glyph = off ? L"\uEA3A" : on ? L"\uE718\uE841" : L"\uE718"; *glyph; glyph++)         // a pin, and what fills it
+        DrawTextW(d.hdc, glyph, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+    return CDRF_SKIPDEFAULT;
 }
 static bool MakeView() {
     IDispatch* events = nullptr;
@@ -562,6 +610,7 @@ static bool MakeView() {
     SetWindowSubclass(g_view, ViewProc, 1, 0);
     g_folderView->SetViewModeAndIconSize(FVM_ICON, g_iconSize);
     g_shellView->UIActivate(SVUIA_ACTIVATE_NOFOCUS);
+    MakeBar();
     Theme();
     return true;
 }
@@ -650,20 +699,39 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
     if (scrolls) SetWindowPos(g_view, nullptr, 0, top, width, height - top - gap, SWP_NOZORDER | SWP_NOACTIVATE);
     else SetWindowPos(g_view, nullptr, 0, 0, columns * cell.x + side + margin.x, g_monitor.bottom - g_monitor.top, SWP_NOZORDER | SWP_NOACTIVATE);
     if (changed) SetWindowPos(g_list, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    // The buttons, in the middle of the space at the left. Together they are not higher than an icon.
+    static LONG had;
+    const LONG button = std::min(side / 2, usual / kButtons);
+    if (button != had) {
+        if (g_glyphs) DeleteObject(g_glyphs);
+        g_glyphs = CreateFontW(-button * 3 / 5, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                               CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe Fluent Icons");
+        SendMessageW(g_bar, TB_SETBUTTONSIZE, 0, MAKELPARAM(button, button));
+        had = button;
+    }
+    SetWindowPos(g_bar, HWND_TOP, (side - button) / 2, (height - kButtons * button) / 2, button, kButtons * button, SWP_NOACTIVATE);
     SetWindowPos(g_wnd, nullptr, g_monitor.left + (screen - width) / 2, g_monitor.top + gap, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 static void Paint() { RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW); }
 
+static void TellPin() { PostMessageW(g_resident, WM_PIN, g_pinned, MAKELPARAM(g_at.x, g_at.y)); }      // which puts it behind the windows
 static void Shut() {
     if (!g_open) return;
     g_open = false;
-    EndMenu();                            // the shortcut works with a menu open too
     KillTimer(g_wnd, TM_TICK);
+    RestLater(kRestMs);
+    if (!Raised()) { Trim(); return; }    // it was behind the windows: like the desktop, it stays as it is
+    EndMenu();                            // the shortcut works with a menu open too
     UnregisterHotKey(g_wnd, 1);
     if (GetForegroundWindow() == g_wnd) SetForegroundWindow(g_front);      // if it was the desktop, Windows would bring the taskbar out
-    ShowWindow(g_wnd, SW_HIDE);
-    SendMessageW(g_wnd, WM_NCACTIVATE, TRUE, 0);             // if it still had the focus, now it is inactive: see there
-    Cloak(TRUE);
+    if (g_pinned) {
+        SetWindowPos(g_wnd, HWND_NOTOPMOST, 0, 0, 0, 0, kOrderOnly);
+        TellPin();
+    } else {
+        ShowWindow(g_wnd, SW_HIDE);
+        SendMessageW(g_wnd, WM_NCACTIVATE, TRUE, 0);         // if it still had the focus, now it is inactive: see there
+        Cloak(TRUE);
+    }
     ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     SendMessageW(g_list, WM_VSCROLL, SB_TOP, 0);             // the first rows are what is seen when it opens
     KeepOrder();
@@ -675,33 +743,50 @@ static void Shut() {
     g_renamed.clear();
     if (!ByHand()) ApplyOrder();          // the user has sorted: from now on what is new goes last
     Trim();
-    RestLater(kRestMs);
 }
 static void ShutNow() {                   // not by the user: a name half written must not become the name of the file
     ListView_CancelEditLabel(g_list);
     Shut();
 }
+static void Pin(bool on) {
+    g_pinned = on;
+    SendMessageW(g_bar, TB_CHECKBUTTON, IDS_PIN, on);
+    if (on) return;
+    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly);         // open like any other time
+    TellPin();
+}
+static void LookAgain() {                 // for what the view has not been told
+    if (SystemIconsChosen()) Recheck();
+    CompareFolders();
+}
 static void Open(int how, POINT at) {
-    if (g_open && how == BY_KEYS) { Shut(); return; }        // the shortcut opens and closes
-    if (g_open && (PtInRect(&g_monitor, at) || Busy())) return;
-    Shut();                               // the pointer went along the edge to another monitor
+    const bool there = PtInRect(&g_monitor, at);
+    if (g_open && Raised()) {
+        if (how == BY_KEYS) { Shut(); return; }              // the shortcut opens and closes
+        if (there || Busy()) return;
+    }
+    if (g_pinned && !there && how != BY_KEYS && how != BY_PIN) return;     // it does not leave its monitor
+    if (Raised()) Shut();                 // the pointer went along the edge to another monitor
     if (KnownFolder(FOLDERID_Desktop) != g_dirs[0]) {             // moved, to OneDrive for example: this view shows the old one
         PostMessageW(g_resident, WM_RENEW, 0, 0);
         return;
     }
+    if (!g_pinned) g_at = at;
+    if (how == BY_PIN) Pin(true);
     MONITORINFO mi = {};
     mi.cbSize = sizeof mi;
-    GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
+    GetMonitorInfoW(MonitorFromPoint(g_at, MONITOR_DEFAULTTONEAREST), &mi);
     g_monitor = mi.rcMonitor;
     g_open = true;
-    g_front = GetForegroundWindow();
+    if (GetForegroundWindow() != g_wnd) g_front = GetForegroundWindow();
     g_new.clear();
     g_opener = how;
     g_away = 0;
     Theme();
     // Complete and painted before it is seen
     Place(true);
-    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(g_wnd, how == BY_PIN ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly | SWP_SHOWWINDOW);
+    if (how == BY_PIN) TellPin();
     Paint();
     GdiFlush();
     Cloak(FALSE);
@@ -709,8 +794,17 @@ static void Open(int how, POINT at) {
     if (how == BY_KEYS) { SetForegroundWindow(g_wnd); SetFocus(g_list); }
     if (how == BY_MOUSE) RegisterHotKey(g_wnd, 1, MOD_NOREPEAT, VK_ESCAPE);          // it does not have the focus
     SetTimer(g_wnd, TM_TICK, kTickMs, nullptr);
-    if (SystemIconsChosen()) Recheck();
-    CompareFolders();
+    LookAgain();
+}
+static void Wake() {                      // pinned and behind the windows, it only works while it is used or something changes
+    if (!g_pinned || Raised()) return;
+    g_away = 0;
+    if (g_open) return;
+    g_open = true;
+    if (GetForegroundWindow() != g_wnd) g_front = GetForegroundWindow();
+    g_new.clear();
+    Theme();
+    SetTimer(g_wnd, TM_TICK, kTickMs, nullptr);
 }
 // Only while it is open. No message tells that the pointer left during a drag, in a menu or over the scroll bar.
 static void Tick() {
@@ -727,7 +821,7 @@ static void Tick() {
     // Until the pointer comes, it waits: while it has the focus, or while the pointer is beside it, on its way from the edge
     const bool waits = g_opener == BY_KEYS ? GetForegroundWindow() == g_wnd
                                            : g_opener >= 0 && PtInRect(&g_monitor, p) && p.y < r.bottom;
-    if (inside || waits) g_away = 0;
+    if (Raised() && (inside || waits)) g_away = 0;           // behind the windows it only counts what comes to it: see Wake()
     else if ((g_away += kTickMs) >= kAwayMs) Shut();
 }
 
@@ -778,6 +872,7 @@ static void Listed() {                    // at the start, after every refresh a
     } else SetOrder(now);
     keep = again = false;
     ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+    Wake();
     if (g_open) return;
     Place(true);
     ShowWindow(g_wnd, SW_SHOWNOACTIVATE); // cloaked: it reads the icons now, and not when it is opened
@@ -803,7 +898,21 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE:
         ShutNow();
+        if (g_pinned) Open(BY_PIN, g_at);
         return 0;
+    case WM_WINDOWPOSCHANGING: {          // behind the windows it is like the desktop: a click does not bring it over them. Only we do
+        UINT& flags = reinterpret_cast<WINDOWPOS*>(lp)->flags;
+        if (!Raised() && !(flags & SWP_NOOWNERZORDER)) flags |= SWP_NOZORDER;
+        break;
+    }
+    case WM_COMMAND:
+        if (reinterpret_cast<HWND>(lp) != g_bar) break;
+        Wake();                           // a screen reader presses it without the mouse or the keys
+        Pin(!g_pinned);
+        return 0;
+    case WM_NOTIFY:
+        if (reinterpret_cast<NMHDR*>(lp)->hwndFrom != g_bar || reinterpret_cast<NMHDR*>(lp)->code != NM_CUSTOMDRAW) break;
+        return DrawButton(*reinterpret_cast<NMCUSTOMDRAW*>(lp));
     case WM_LISTED:
         Listed();
         return 0;
@@ -812,6 +921,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CHANGED:
         g_changed = false;
+        Wake();
         if (!g_open) RestLater(kRestMs);
         if (g_open && Busy() && !ListView_GetEditControl(g_list)) g_busy = true;                 // when it is over: see Tick()
         else KeepOrder();
@@ -821,7 +931,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(h, wp);
         if (wp == TM_START) Start();
         else if (wp == TM_RECHECK) { Recheck(); CompareFolders(); }
-        else if (!g_open) { ShowWindow(h, SW_HIDE); Trim(); }
+        else if (!g_open) {
+            if (!g_pinned) ShowWindow(h, SW_HIDE);
+            Trim();
+        }
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wp) != WA_INACTIVE) UnregisterHotKey(h, 1);            // from now on it hears Esc by itself
@@ -836,10 +949,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         FillRect(reinterpret_cast<HDC>(wp), &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         return 1;
     }
-    case WM_MOUSEWHEEL: {                 // there too, the wheel is for the list. What the list does not use comes here as well
+    case WM_MOUSEWHEEL: {                 // there too, and over the buttons, the wheel is for the list. What it does not use comes here as well
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         RECT r = {};
         GetWindowRect(g_view, &r);
-        if (!PtInRect(&r, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) SendMessageW(g_list, msg, wp, MAKELPARAM(r.left, r.top));
+        ScreenToClient(h, &p);
+        if (ChildWindowFromPoint(h, p) != g_view) SendMessageW(g_list, msg, wp, MAKELPARAM(r.left, r.top));
         return 0;
     }
     case WM_SETTINGCHANGE:                // the options of Explorer. Not the colours: Open() looks at them
@@ -849,7 +964,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_END:
         if (wp) ShowIcons();
+        g_pinned = false;
         ShutNow();
+        ShowWindow(h, SW_HIDE);           // if it was behind the windows
         g_over = true;                    // not WM_QUIT: it would cancel what is being done, as a copy that is asking something
         return 0;
     case WM_ENDSESSION:                   // from Windows and from the resident
@@ -922,12 +1039,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
 
     MSG m;
     while (!g_over && GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if ((m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST) || (m.message >= WM_MOUSEFIRST && m.message <= WM_MOUSELAST)) {
+            const bool slept = !g_open;
+            Wake();
+            if (slept && g_open) LookAgain();
+        }
         if (m.message == WM_KEYDOWN && !ListView_GetEditControl(g_list)) {
+            if (m.wParam == VK_TAB) { SetFocus(GetFocus() == g_bar ? g_list : g_bar); continue; }
             if (m.wParam == VK_ESCAPE) { Shut(); continue; }                       // what the view leaves to its window
             if (m.wParam == VK_F5) { g_shellView->Refresh(); continue; }
             if (m.wParam == 'N' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) { NewFolder(); continue; }
         }
-        if (g_shellView && g_shellView->TranslateAcceleratorW(&m) == S_OK) continue;
+        if (g_shellView && GetFocus() != g_bar && g_shellView->TranslateAcceleratorW(&m) == S_OK) continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
