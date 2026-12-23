@@ -12,6 +12,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <uiautomationclient.h>
 #include <wincodec.h>
 #include <winstring.h>
 #include <algorithm>
@@ -101,8 +102,9 @@ constexpr GUID kStatics = {0x2050c4ee, 0x11a0, 0x57de, {0xae, 0xd7, 0xc9, 0x7c, 
 namespace Playing {
 template <class T> struct Ptr {           // a reference that is given back
     T* p = nullptr;
-    ~Ptr() { if (p) p->Release(); }
-    T** operator&() { if (p) p->Release(); p = nullptr; return &p; }
+    ~Ptr() { Free(); }
+    void Free() { if (p) p->Release(); p = nullptr; }
+    T** operator&() { Free(); return &p; }
     T* operator->() const { return p; }
     operator T*() const { return p; }
     Ptr() = default;
@@ -233,6 +235,59 @@ struct Sound {                            // the volume of a program: it may hav
     }
 };
 
+// Spotify has a volume of its own, that Windows does not know: its bar is moved as the screen readers do. It is heard about a second later.
+struct Own {
+    static constexpr int kStep = 10;      // what that bar goes by
+    Ptr<IUIAutomation2> automation;
+    Ptr<IUIAutomationRangeValuePattern> bar;
+    int tries = 0, asked = -1;            // times that it will still be looked for, because the first question is what makes Spotify show it
+    bool again = false;
+    void Begin(const Program* program) {
+        bar.Free();
+        asked = -1;
+        again = false;
+        tries = program && StrStrIW(program->id.c_str(), L"Spotify") ? 5 : 0;
+    }
+    // shortcut: if Spotify has never been in sight since it began, it may not have a bar to show. Then the volume is that of Windows
+    bool Find(const Program& program) {
+        Ptr<IUIAutomationElement> window, slider;
+        Ptr<IUIAutomationCondition> kind, most, both;
+        Ptr<IUIAutomationElementArray> found;
+        DWORD pid = 0;
+        HWND h = nullptr;
+        while ((h = FindWindowExW(nullptr, h, L"Chrome_WidgetWin_1", nullptr)))
+            if (GetWindowTextLengthW(h) && GetWindowThreadProcessId(h, &pid) && program.Is(pid)) break;
+        if (!h) return false;
+        if (!automation && (FAILED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&automation))) ||
+                            FAILED(automation->put_AutoSetFocus(FALSE)))) { automation.Free(); return false; }        // it would take the keyboard
+        automation->put_ConnectionTimeout(1000);
+        automation->put_TransactionTimeout(1000);
+        VARIANT v;
+        v.vt = VT_I4; v.lVal = UIA_SliderControlTypeId;
+        automation->CreatePropertyCondition(UIA_ControlTypePropertyId, v, &kind);
+        v.vt = VT_R8; v.dblVal = 1;       // the others are of seconds, or of pixels
+        automation->CreatePropertyCondition(UIA_RangeValueMaximumPropertyId, v, &most);
+        int n = 0;
+        return SUCCEEDED(automation->CreateAndCondition(kind, most, &both)) && SUCCEEDED(automation->ElementFromHandle(h, &window)) && window &&
+               SUCCEEDED(window->FindAll(TreeScope_Descendants, both, &found)) && found && SUCCEEDED(found->get_Length(&n)) && n == 1 &&
+               SUCCEEDED(found->GetElement(0, &slider)) && SUCCEEDED(slider->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_PPV_ARGS(&bar))) && bar;
+    }
+    int Value() {                         // 0 to 100, or -1
+        double value = 0;
+        if (!bar || asked >= 0) return asked;
+        return SUCCEEDED(bar->get_CurrentValue(&value)) ? static_cast<int>(value * 100 + .5) : -1;
+    }
+    void Set(int value) {
+        again = SUCCEEDED(bar->SetValue(value / 100.));
+        asked = value;
+        if (!again) { bar.Free(); asked = -1; tries = 5; }         // it is not there any more: perhaps another
+    }
+    void Repeat() {                       // minimized, it only shows a value when the next one comes: else the old one would be read the next time
+        if (again && bar) bar->SetValue(asked / 100.);
+        again = false;
+    }
+};
+
 // ---------------------------------------------------------------- What is told
 static HBITMAP Picture(IInspectable* data, SIZE most) {      // as high as it is asked, not wider than that, and with round corners
     Ptr<IStream> stream;
@@ -297,6 +352,7 @@ struct Listener {                         // the work of the thread
     std::unique_ptr<Program> program;     // of the one that is shown
     std::wstring title;
     Sound sound;
+    Own own;
 
     explicit Listener(Worker* w) : w(w), onList(new Changed(kNewSessions, w, LIST)), onState(new Changed(kNewInfo, w, LIST | STATE)),
                                    onTime(new Changed(kNewTimeline, w, TIME)), onText(new Changed(kNewProperties, w, TEXT)) {}
@@ -324,8 +380,9 @@ struct Listener {                         // the work of the thread
         if (shown) { shown->remove_Timeline(time); shown->remove_Properties(text); }
         shown = session;
         sound.Clear();
+        program = shown ? std::make_unique<Program>(Id(shown)) : nullptr;
+        own.Begin(program.get());
         if (!shown) return;
-        program = std::make_unique<Program>(Id(shown));
         shown->add_Timeline(onTime, &time);
         shown->add_Properties(onText, &text);
     }
@@ -432,6 +489,9 @@ struct Listener {                         // the work of the thread
             now->sound = !sound.all.empty() && SUCCEEDED(sound.all[0]->GetMasterVolume(&volume)) && SUCCEEDED(sound.all[0]->GetMute(&mute));
             now->volume = static_cast<int>(volume * 100 + .5f);
             now->mute = mute;
+            if (own.tries) own.tries = own.Find(*program) ? 0 : own.tries - 1;
+            const int bar = own.Value();
+            if (bar >= 0 || own.tries) { now->sound = bar >= 0; now->volume = std::max(bar, 0); now->step = Own::kStep; }
         }
         AcquireSRWLockExclusive(&w->lock);
         const bool told = !w->stop && PostMessageW(w->wnd, w->msg, 0, reinterpret_cast<LPARAM>(now));
@@ -446,7 +506,11 @@ struct Listener {                         // the work of the thread
         case PREVIOUS: shown->Previous(&asked); break;
         case NEXT: shown->Next(&asked); break;
         case SEEK: shown->Seek(value, &asked); break;
-        case VOLUME: for (ISimpleAudioVolume* v : sound.all) { v->SetMasterVolume(value / 100.f, nullptr); if (value) v->SetMute(FALSE, nullptr); } break;
+        case VOLUME:
+            if (own.bar) own.Set(static_cast<int>(value));
+            else for (ISimpleAudioVolume* v : sound.all) v->SetMasterVolume(value / 100.f, nullptr);
+            if (value) for (ISimpleAudioVolume* v : sound.all) v->SetMute(FALSE, nullptr);
+            break;
         case MUTE: for (ISimpleAudioVolume* v : sound.all) v->SetMute(value != 0, nullptr); break;
         case SHOW:
             if (const HWND h = WindowOf(*program, title)) {
@@ -465,7 +529,8 @@ struct Listener {                         // the work of the thread
     void Run() {
         if (!Begin()) return;
         for (;;) {
-            WaitForSingleObject(w->wake, INFINITE);
+            const bool late = WaitForSingleObject(w->wake, own.again ? 30 : own.tries ? 70 : INFINITE) == WAIT_TIMEOUT;
+            if (late && own.again) { own.Repeat(); continue; }
             std::vector<std::pair<What, LONGLONG>> todo;
             AcquireSRWLockExclusive(&w->lock);
             const bool stop = w->stop;
@@ -477,8 +542,12 @@ struct Listener {                         // the work of the thread
                 Do(what, value);
                 if (what == PICK) { pick = value; changed |= STATE; }
             }
-            if (stop) return;
-            if (!changed) continue;
+            if (stop) {
+                if (own.again) Sleep(30);
+                own.Repeat();
+                return;
+            }
+            if (!changed && !late && !own.tries) continue;
             if (changed & LIST) List();
             if (changed & (LIST | STATE) && Choose(pick)) changed = EVERYTHING;
             Tell(changed);

@@ -16,7 +16,7 @@ constexpr int  kPad = 10, kSide = 48;     // around everything, and the art. The
 constexpr int  kKey = 36, kLine = 18;     // the buttons, and the line of the time
 constexpr int  kGap = 16, kBar = 170;     // between the three parts, and the bar of the time
 constexpr int  kLeast = 64, kMost = 140;  // of the title: the strip is as wide as it needs
-constexpr int  kStep = 5;                 // of the wheel, in the volume
+constexpr int  kStep = 5;                 // of the wheel, in the volume, if the program does not have a bigger one
 constexpr LONGLONG kSecond = 10000000;
 constexpr int  kDots = 100;               // the numbers of the buttons that change of program begin here
 
@@ -111,8 +111,11 @@ static void Tick() {                      // once a second while it plays, when 
         SetTimer(g_wnd, 1, static_cast<UINT>(std::clamp((kSecond - at % kSecond) / g_now->rate, 0., 1. * kSecond) / 10000) + 15, nullptr);
 }
 static void Moved(HWND h) {               // by the user
-    const int at = static_cast<int>(SendMessageW(h, TBM_GETPOS, 0, 0));
+    int at = static_cast<int>(SendMessageW(h, TBM_GETPOS, 0, 0));
     if (h == g_time) { Seek(at * kSecond); Tick(); return; }
+    at = (at + g_now->step / 2) / g_now->step * g_now->step;
+    SendMessageW(h, TBM_SETPOS, TRUE, at);
+    if (at == g_now->volume && !g_now->mute) return;
     g_now->volume = at;
     if (at) g_now->mute = false;
     Do(VOLUME, at);
@@ -297,6 +300,7 @@ static void Show(std::unique_ptr<Now> now) {
     }
     if (GetCapture() != g_time) SendMessageW(g_time, TBM_SETRANGEMAX, FALSE, static_cast<LPARAM>(std::max(1LL, Length() / kSecond)));
     if (GetCapture() != g_volume) SendMessageW(g_volume, TBM_SETPOS, FALSE, g_now->volume);
+    SendMessageW(g_volume, TBM_SETLINESIZE, 0, std::max(kStep, g_now->step));
     EnableWindow(g_time, g_now->seek);
     EnableWindow(g_mute, g_now->sound);
     EnableWindow(g_volume, g_now->sound);
@@ -341,9 +345,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         RECT r;
         GetWindowRect(g_mute, &r);
         if (!g_now->sound || p.x < r.left) return 0;
-        rest += GET_WHEEL_DELTA_WPARAM(wp) * kStep;
-        SetVolume(g_now->volume + rest / WHEEL_DELTA);
-        rest %= WHEEL_DELTA;
+        rest += GET_WHEEL_DELTA_WPARAM(wp) * std::max(kStep, g_now->step);
+        const int by = rest / (WHEEL_DELTA * g_now->step) * g_now->step;
+        rest -= by * WHEEL_DELTA;
+        if (by) SetVolume(g_now->volume + by);
         return 0;
     }
     case WM_COMMAND: {

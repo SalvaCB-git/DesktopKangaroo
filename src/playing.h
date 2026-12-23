@@ -13,7 +13,7 @@ struct Now {
     bool next = false, previous = false, seek = false, sound = false, mute = false;
     LONGLONG start = 0, end = 0, position = 0, told = 0;    // in 100 ns. told: when it was there
     double rate = 1;
-    int volume = 0;                       // 0 to 100
+    int volume = 0, step = 1;             // 0 to 100, and what it goes by
     Now() = default;
     Now(const Now&) = delete;
     Now& operator=(const Now&) = delete;
