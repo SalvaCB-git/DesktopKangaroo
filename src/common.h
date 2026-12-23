@@ -1,7 +1,6 @@
 // Names, messages and settings shared by the resident and the drawer.
 #pragma once
 #include <windows.h>
-#include "version.h"
 
 #ifndef APP                               // the tests use another name to stay away from the real one
 #define APP L"DesktopKangaroo"
@@ -16,6 +15,7 @@ enum : UINT {
 };
 enum Opener { BY_MOUSE, BY_DRAG, BY_KEYS };
 
+#define EXPLORER_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
 constexpr wchar_t kAppKey[]    = L"Software\\" APP;
 constexpr wchar_t kHiddenVal[] = L"IconsHidden";           // exists while it is us who hide the icons, or until the next
                                                            // sign-in if the session or the programs ended that way
@@ -30,6 +30,17 @@ inline DWORD RegRead(const wchar_t* key, const wchar_t* val, DWORD def) {
 }
 inline void RegWrite(const wchar_t* key, const wchar_t* val, DWORD v) {
     RegSetKeyValueW(HKEY_CURRENT_USER, key, val, REG_DWORD, &v, sizeof v);
+}
+
+// "Show desktop icons" of Windows is off. Explorer writes it, some ms after the change.
+inline bool IconsOff() { return RegRead(EXPLORER_KEY L"\\Advanced", L"HideIcons", 0); }
+// The same option in the menu of the desktop, for when there is no other way. It goes from one state to the other: asked twice while
+// Explorer is busy, the icons would end up hidden again. So first it has to answer, and the list to be hidden still.
+inline void ShowIconsByMenu() {
+    const HWND view = FindWindowExW(FindWindowW(L"Progman", nullptr), nullptr, L"SHELLDLL_DefView", nullptr);
+    const HWND list = view ? FindWindowExW(view, nullptr, L"SysListView32", nullptr) : nullptr;
+    if (list && SendMessageTimeoutW(view, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 2000, nullptr) && IconsOff() && !IsWindowVisible(list))
+        SendMessageTimeoutW(view, WM_COMMAND, 0x7402, 0, SMTO_ABORTIFHUNG, 2000, nullptr);
 }
 
 // Colours. Nothing is dark, nor glass, in high contrast.

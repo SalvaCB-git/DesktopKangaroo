@@ -14,6 +14,7 @@ enum : UINT { WM_TRAYICON = WM_APP + 100 };
 static HWND   g_wnd;
 static HWND   g_strips[16];               // the top row of pixels of each monitor, right above the desktop
 static int    g_stripCount;
+static UINT   g_scale;                    // of the primary monitor
 static bool   g_touched;                  // the pointer is on a strip
 static HANDLE g_process;                  // the drawer
 static HWND   g_drawer;                   // its window, once it can be opened
@@ -70,6 +71,7 @@ static void Open(int how) {
 static void ShowIconsAgain() {            // only if the drawer could not do it
     if (Leaving() || !RegRead(kAppKey, kHiddenVal, 0)) return;
     if (const HANDLE p = Run(L" --restore")) { WaitForSingleObject(p, 5000); CloseHandle(p); }
+    else ShowIconsByMenu();               // the drawer is not there: an antivirus may have taken it away
 }
 
 // ---------------------------------------------------------------- Strips
@@ -153,9 +155,6 @@ static LRESULT CALLBACK StripProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
-    case WM_DPICHANGED:                   // the drawer has the scale that the primary monitor had when it started
-        SetTimer(g_wnd, 1, 1000, nullptr);
-        return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -170,6 +169,7 @@ static void MakeStrips() {
         RegisterDragDrop(h, &g_dropTarget);
         SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         g_strips[g_stripCount++] = h;
+        if (!r->left && !r->top) g_scale = GetDpiForWindow(h);
         return g_stripCount < static_cast<int>(ARRAYSIZE(g_strips));
     }, 0);
     Settle();
@@ -215,8 +215,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_next = nullptr;
             g_born = GetTickCount();
         }
-        if (pid != GetProcessId(g_process)) return 0;        // one that has already been replaced
+        if (pid != GetProcessId(g_process)) {                // one that has already been replaced, or that was opened by hand
+            PostMessageW(reinterpret_cast<HWND>(lp), WM_END, FALSE, 0);
+            return 0;
+        }
         g_drawer = reinterpret_cast<HWND>(lp);
+        Settle();                         // now there is an Explorer that answers: at the start it may be too busy, or not be there
+        FollowExplorer();
+        TrayIcon(NIM_ADD);
         if (g_wanted == BY_KEYS || (g_wanted == BY_MOUSE && g_touched)) Open(g_wanted);
         g_wanted = -1;
         SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
@@ -228,9 +234,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RENEW:
         Renew();
         return 0;
-    case WM_DISPLAYCHANGE:
+    case WM_DISPLAYCHANGE: {
+        const UINT was = g_scale;
         MakeStrips();
+        if (g_scale != was) SetTimer(h, 1, 1000, nullptr);   // the drawer keeps the one that there was when it started
         return 0;
+    }
     case WM_TRAYICON:
         if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_RBUTTONUP) TrayMenu();
         return 0;

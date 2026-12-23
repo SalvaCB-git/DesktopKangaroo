@@ -7,7 +7,7 @@ where g++ >nul 2>nul || set "PATH=C:\msys64\mingw64\bin;%PATH%"
 set APP=bin\DesktopKangaroo
 if not exist bin mkdir bin
 set FLAGS=-std=c++17 -Os -flto -s -static -municode -mwindows -Wall -Wextra -Wno-unknown-pragmas -fno-exceptions -fno-rtti ^
- -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -fno-threadsafe-statics ^
+ -ffunction-sections -fdata-sections -fno-threadsafe-statics ^
  -Wl,--gc-sections -Wl,--dynamicbase -Wl,--high-entropy-va -Wl,--nxcompat ^
  -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DNTDDI_VERSION=0x0A000008
 

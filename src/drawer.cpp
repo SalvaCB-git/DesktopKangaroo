@@ -24,8 +24,6 @@ constexpr LONG kMinColumns = 4;           // with fewer icons there is still roo
 constexpr int  kMinIcon = 33;             // the small ones of the desktop are of 32, but here those have the name beside
 
 constexpr wchar_t kOrderVal[] = L"Order", kSizeVal[] = L"IconSize";
-#define EXPLORER_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
-constexpr wchar_t kAdvancedKey[]    = EXPLORER_KEY L"\\Advanced";
 constexpr wchar_t kSystemIconsKey[] = EXPLORER_KEY L"\\HideDesktopIcons\\NewStartPanel";
 constexpr wchar_t kRunOnceKey[]     = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
 
@@ -128,6 +126,7 @@ static void LoadOrder() {
     for (const wchar_t* p = all.c_str(); *p; p += lstrlenW(p) + 1) g_order.push_back(p);
 }
 static void WriteOrder() {
+    if (g_over) return;                   // it only waits for a copy to end: the order is now of the next drawer
     std::wstring all;
     for (const std::wstring& key : g_order) all += key + L'\0';
     all += L'\0';
@@ -238,17 +237,12 @@ static void HideIcons() {
 }
 static void ShowIcons() {
     if (!RegRead(kAppKey, kHiddenVal, 0)) return;
-    const auto hidden = [] { return RegRead(kAdvancedKey, L"HideIcons", 0); };          // Explorer writes it, some ms after the change
-    const HWND progman = FindWindowW(L"Progman", nullptr);
     if (IFolderView2* real = RealDesktop()) {
         real->SetCurrentFolderFlags(FWF_NOICONS, 0);
         real->Release();
-    } else if (progman && hidden())       // COM does not find the desktop at the end of a session, nor during the first half minute
-        // after a crash of Explorer. This is the same option in the menu of the desktop.
-        SendMessageTimeoutW(FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr), WM_COMMAND, 0x7402, 0, SMTO_ABORTIFHUNG,
-                            2000, nullptr);
-    for (int i = 0; i < 25 && hidden(); i++) Sleep(20);
-    if (hidden() || Leaving()) return WriteWayBack();        // to make sure at the next sign-in
+    } else ShowIconsByMenu();             // COM does not find the desktop at the end of a session, nor for half a minute after a crash of Explorer
+    for (int i = 0; i < 25 && IconsOff(); i++) Sleep(20);
+    if (IconsOff() || Leaving()) return WriteWayBack();      // to make sure at the next sign-in
     RegDeleteKeyValueW(HKEY_CURRENT_USER, kAppKey, kHiddenVal);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunOnceKey, APP);
 }
@@ -354,14 +348,11 @@ static void Rename() {
     }
     g_box = box;                          // from now on, what changes in it is what the user writes
 }
+static LRESULT CALLBACK OnWindow(int code, WPARAM wp, LPARAM lp) {         // the shell asks for light menus before each of them
+    if (code == HCBT_CREATEWND && GetClassLongPtrW(reinterpret_cast<HWND>(wp), GCW_ATOM) == 32768) ColourMenus();
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
 static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
-    if (msg == WM_INITMENUPOPUP) {        // what builds the menu leaves it light, with a background of its own
-        static const HBRUSH back = CreateSolidBrush(RGB(44, 44, 44));
-        MENUINFO info = {};
-        info.cbSize = sizeof info; info.fMask = MIM_BACKGROUND; info.hbrBack = back;
-        ColourMenus();
-        if (g_dark) SetMenuInfo(reinterpret_cast<HMENU>(wp), &info);
-    }
     const UINT code = msg == WM_NOTIFY ? reinterpret_cast<NMHDR*>(lp)->code : 0;
     const bool later = code == LVN_BEGINLABELEDITW && g_placing;           // not at each step: Rename() opens it after the last one
     bool byView = false;                  // and not by the user, with a key, a click or by going to another window
@@ -373,6 +364,17 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         else g_renamed.clear();
     }
     const LRESULT result = later ? TRUE : DefSubclassProc(h, msg, wp, lp);
+    if ((msg == WM_INITMENU || msg == WM_INITMENUPOPUP) && g_dark) {       // the shell gives its menus a light background
+        static HBRUSH back;
+        MENUINFO info = {};
+        info.cbSize = sizeof info; info.fMask = MIM_BACKGROUND;
+        if (msg == WM_INITMENU) {         // the first one. When it is closed, the shell deletes the brush that it finds in it
+            GetMenuInfo(reinterpret_cast<HMENU>(wp), &info);
+            back = DeleteObject(info.hbrBack) ? CreateSolidBrush(RGB(44, 44, 44)) : nullptr;
+        }
+        info.hbrBack = back;
+        SetMenuInfo(reinterpret_cast<HMENU>(wp), &info);
+    }
     const bool opens = later || (code == LVN_BEGINLABELEDITW && !result);
     if (opens) {
         const std::wstring key = KeyAt(reinterpret_cast<NMLVDISPINFOW*>(lp)->item.iItem);
@@ -601,8 +603,9 @@ static void Place() {                     // at the top of the monitor, as big a
     g_folderView->ItemCount(SVGIO_ALLVIEW, &n);
     const LONG screen = g_monitor.right - g_monitor.left, side = cell.x / 2, gap = cell.x / 9;
     const LONG columns = std::max(1L, (screen - 2 * side - 2 * gap) / cell.x), rows = (n + columns - 1) / columns;
-    const bool scrolls = rows > kMaxRows;
-    LONG bottom = scrolls ? kMaxRows * cell.y : cell.y / 2;  // of the lowest name
+    const LONG fit = std::clamp((g_monitor.bottom - g_monitor.top - 3 * gap) / cell.y, 1L, kMaxRows);       // the biggest icons
+    const bool scrolls = rows > fit;
+    LONG bottom = scrolls ? fit * cell.y : cell.y / 2;       // of the lowest name
     RECT r;
     for (int i = 0; i < n && !scrolls; i++) if (ListView_GetItemRect(g_list, i, &r, LVIR_SELECTBOUNDS)) bottom = std::max(bottom, r.bottom);
     const LONG height = bottom + 2 * gap, width = std::clamp<LONG>(n, std::min(kMinColumns, columns), columns) * cell.x + 2 * side;
@@ -639,6 +642,10 @@ static void Shut() {
     if (!ByHand()) ApplyOrder();          // the user has sorted: from now on what is new goes last
     Trim();
     RestLater(kRestMs);
+}
+static void ShutNow() {                   // not by the user: a name half written must not become the name of the file
+    ListView_CancelEditLabel(g_list);
+    Shut();
 }
 static void Open(int how, POINT at) {
     if (g_open && how == BY_KEYS) { Shut(); return; }        // the shortcut opens and closes
@@ -701,8 +708,8 @@ static void Start() {
     static int tries;
     KillTimer(g_wnd, TM_START);
     IFolderView2* real = RealDesktop();
-    if (!real) {                          // Explorer is starting. If it takes longer, the resident will start another drawer
-        if (++tries < 120) SetTimer(g_wnd, TM_START, 500, nullptr);
+    if (!real) {                          // Explorer is starting. After a minute, without haste
+        SetTimer(g_wnd, TM_START, ++tries < 120 ? 500 : 5000, nullptr);
         return;
     }
     g_dirs[0] = KnownFolder(FOLDERID_Desktop);
@@ -757,9 +764,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         Open(static_cast<int>(wp), {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
         return 0;
     case WM_HOTKEY:                       // Esc
-    case WM_DISPLAYCHANGE:
     case WM_CLOSE:                        // something was opened, or Alt+F4
         Shut();
+        return 0;
+    case WM_DISPLAYCHANGE:
+        ShutNow();
         return 0;
     case WM_LISTED:
         Listed();
@@ -793,14 +802,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_END:
         if (wp) ShowIcons();
-        Shut();
+        ShutNow();
         g_over = true;                    // not WM_QUIT: it would cancel what is being done, as a copy that is asking something
         return 0;
     case WM_ENDSESSION:                   // from Windows and from the resident
         if (!wp || g_leaving) return 0;
         g_leaving = true;
         PostMessageW(g_resident, WM_ENDSESSION, TRUE, 0);    // else it might start another drawer
-        Shut();
+        ShutNow();
         // COM cannot call Explorer from inside a sent message: another thread does it.
         if (const HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
                 CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -826,11 +835,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
         }
         return 0;
     }
+    if (wcsstr(args, L"--again")) {       // an installer had closed us to change a file in use: the menu loads some of other programs
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (wchar_t* end = StrStrW(exe, L".Drawer.exe")) lstrcpyW(end, L".exe");
+        ShellExecuteW(nullptr, nullptr, exe, nullptr, nullptr, SW_SHOWNORMAL);
+        return 0;
+    }
     g_resident = FindWindowW(APP, nullptr);
     DWORD pid = 0;
     GetWindowThreadProcessId(g_resident, &pid);
     const HANDLE resident = OpenProcess(SYNCHRONIZE, FALSE, pid);
     if (!resident) return 0;              // started by hand: the program is the other one
+    RegisterApplicationRestart(L"--again", RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT);
     RenewEnvironment();
 
     // Copies and other work of the shell run in threads that hold this reference: it cannot end before them.
@@ -850,6 +867,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     HANDLE wait;
     RegisterWaitForSingleObject(&wait, resident, [](void*, BOOLEAN) { PostMessageW(g_wnd, WM_END, TRUE, 0); }, nullptr,
                                 INFINITE, WT_EXECUTEONLYONCE);
+    SetWindowsHookExW(WH_CBT, OnWindow, nullptr, GetCurrentThreadId());
     Cloak(TRUE);
     if (FAILED(SHGetDesktopFolder(&g_desk))) return 1;
     Start();
@@ -866,6 +884,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
         DispatchMessageW(&m);
     }
 
+    OleFlushClipboard();                  // what was copied here can still be pasted, and does not hold a reference
     SHSetInstanceExplorer(nullptr);
     SHSetThreadRef(nullptr);
     if (self) self->Release();
