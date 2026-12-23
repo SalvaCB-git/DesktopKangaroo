@@ -18,7 +18,7 @@ static UINT   g_scale;                    // of the primary monitor
 static bool   g_touched;                  // the pointer is on a strip
 static HANDLE g_process;                  // the drawer
 static HWND   g_drawer;                   // its window, once it can be opened
-static bool   g_pinned;                   // it stays on the desktop when nobody uses it. A new drawer goes on in its place
+static WPARAM g_pinned;                   // 0, or the Opener that puts a new drawer in its place
 static LPARAM g_pinnedAt;
 static HANDLE g_next;                     // the drawer that will take its place, while it starts
 static int    g_wanted = -1;              // an Opener that came too early
@@ -83,8 +83,8 @@ static bool IsStrip(HWND h) {
     return false;
 }
 
-// Right above the desktop, wherever it is: under every window or, after Win+D, over them. The drawer too, if it is pinned and nobody
-// is using it.
+// Right above the desktop, wherever it is: under every window or, after Win+D, over them. The drawer too, if it is pinned there and
+// nobody is using it.
 static void Settle() {
     const HWND desk = Desktop();
     if (!desk) return;
@@ -228,7 +228,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         Settle();                         // now there is an Explorer that answers: at the start it may be too busy, or not be there
         FollowExplorer();
         TrayIcon(NIM_ADD);
-        if (g_pinned) PostMessageW(g_drawer, WM_OPEN, BY_PIN, g_pinnedAt);
+        if (g_pinned) PostMessageW(g_drawer, WM_OPEN, g_pinned, g_pinnedAt);
         if (g_wanted == BY_KEYS || (g_wanted == BY_MOUSE && g_touched)) Open(g_wanted);
         g_wanted = -1;
         SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));

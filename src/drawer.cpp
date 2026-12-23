@@ -70,7 +70,9 @@ static bool g_changed;                    // something may have changed: a WM_CH
 static bool g_placing;                    // ApplyOrder() is moving the icons, and not the view
 static bool g_busy;                       // it is, or was: see Busy(). What changes meanwhile is looked at when it is over
 static bool g_open;                       // someone is using it: Tick() runs
-static bool g_pinned;                     // when nobody uses it, it stays on the desktop, behind the windows, and does not hide
+static int  g_pinned;                     // when nobody uses it, it does not hide: PINNED_BEHIND the windows, on the desktop, or PINNED_ABOVE
+static bool g_forced;                     // the shortcut has brought it over a window: there the pin is to leave it above
+static HWINEVENTHOOK g_fronts;            // while it is pinned above
 static bool g_over;                       // told to end
 static int  g_opener;                     // an Opener, until the pointer comes to the panel. Then, -1
 static UINT g_away;                       // milliseconds that the pointer has been out
@@ -78,7 +80,7 @@ static UINT g_away;                       // milliseconds that the pointer has b
 static void Changed() { if (!g_changed && !g_placing) g_changed = PostMessageW(g_wnd, WM_CHANGED, 0, 0); }
 static void RestLater(UINT ms) { SetTimer(g_wnd, TM_REST, ms, nullptr); SetTimer(g_wnd, TM_SLEEP, kSleepMs, nullptr); }
 static void Wake();
-static bool Raised() { return GetWindowLongW(g_wnd, GWL_EXSTYLE) & WS_EX_TOPMOST; }      // always, but when it is pinned and behind
+static bool Raised() { return GetWindowLongW(g_wnd, GWL_EXSTYLE) & WS_EX_TOPMOST; }      // always, but when it is behind the windows
 
 // ---------------------------------------------------------------- What the desktop holds
 static std::wstring KnownFolder(REFKNOWNFOLDERID id) {
@@ -714,7 +716,7 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
 }
 static void Paint() { RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW); }
 
-static void TellPin() { PostMessageW(g_resident, WM_PIN, g_pinned, MAKELPARAM(g_at.x, g_at.y)); }      // which puts it behind the windows
+static void TellPin() { PostMessageW(g_resident, WM_PIN, g_pinned, MAKELPARAM(g_at.x, g_at.y)); }      // which puts it on the desktop
 static void Shut() {
     if (!g_open) return;
     g_open = false;
@@ -725,7 +727,10 @@ static void Shut() {
     UnregisterHotKey(g_wnd, 1);
     if (GetForegroundWindow() == g_wnd) SetForegroundWindow(g_front);      // if it was the desktop, Windows would bring the taskbar out
     if (g_pinned) {
-        SetWindowPos(g_wnd, HWND_NOTOPMOST, 0, 0, 0, 0, kOrderOnly);
+        if (g_pinned == PINNED_BEHIND) {
+            g_forced = false;
+            SetWindowPos(g_wnd, HWND_NOTOPMOST, 0, 0, 0, 0, kOrderOnly);
+        }
         TellPin();
     } else {
         ShowWindow(g_wnd, SW_HIDE);
@@ -748,10 +753,17 @@ static void ShutNow() {                   // not by the user: a name half writte
     ListView_CancelEditLabel(g_list);
     Shut();
 }
-static void Pin(bool on) {
-    g_pinned = on;
-    SendMessageW(g_bar, TB_CHECKBUTTON, IDS_PIN, on);
-    if (on) return;
+// Another window that is always on top, as those of some games, goes over the drawer when it comes to the front.
+static void CALLBACK OnFront(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    if (IsWindowEnabled(g_wnd)) SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly);          // not over its own questions
+}
+static void Pin(int how) {
+    g_pinned = how;
+    SendMessageW(g_bar, TB_CHECKBUTTON, IDS_PIN, how != 0);
+    if (g_fronts) UnhookWinEvent(g_fronts);
+    g_fronts = how != PINNED_ABOVE ? nullptr : SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnFront, 0, 0,
+                                                               WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if (how) return;
     SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly);         // open like any other time
     TellPin();
 }
@@ -759,20 +771,33 @@ static void LookAgain() {                 // for what the view has not been told
     if (SystemIconsChosen()) Recheck();
     CompareFolders();
 }
+// Is there a window where the drawer is going to be? WindowFromPoint leaves out those that nobody sees and let the mouse through: some
+// programs have one as big as the screen.
+static bool OverWindow() {
+    RECT r;
+    GetWindowRect(g_wnd, &r);
+    const DWORD desktop = GetWindowThreadProcessId(GetShellWindow(), nullptr);
+    for (LONG x = r.left; x < r.right; x += 32) for (const LONG y : {r.top, r.bottom - 1}) {
+        const HWND h = GetAncestor(WindowFromPoint({x, y}), GA_ROOT);
+        if (h && h != g_wnd && GetWindowThreadProcessId(h, nullptr) != desktop) return true;
+    }
+    return false;
+}
 static void Open(int how, POINT at) {
     const bool there = PtInRect(&g_monitor, at);
+    if (how == BY_KEYS && g_pinned == PINNED_ABOVE) { Wake(); Pin(0); }    // and now it closes
     if (g_open && Raised()) {
         if (how == BY_KEYS) { Shut(); return; }              // the shortcut opens and closes
         if (there || Busy()) return;
     }
-    if (g_pinned && !there && how != BY_KEYS && how != BY_PIN) return;     // it does not leave its monitor
+    if (g_pinned && !there && how < BY_KEYS) return;         // it does not leave its monitor
     if (Raised()) Shut();                 // the pointer went along the edge to another monitor
     if (KnownFolder(FOLDERID_Desktop) != g_dirs[0]) {             // moved, to OneDrive for example: this view shows the old one
         PostMessageW(g_resident, WM_RENEW, 0, 0);
         return;
     }
     if (!g_pinned) g_at = at;
-    if (how == BY_PIN) Pin(true);
+    if (how >= PINNED_BEHIND) Pin(how);
     MONITORINFO mi = {};
     mi.cbSize = sizeof mi;
     GetMonitorInfoW(MonitorFromPoint(g_at, MONITOR_DEFAULTTONEAREST), &mi);
@@ -785,8 +810,9 @@ static void Open(int how, POINT at) {
     Theme();
     // Complete and painted before it is seen
     Place(true);
-    SetWindowPos(g_wnd, how == BY_PIN ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly | SWP_SHOWWINDOW);
-    if (how == BY_PIN) TellPin();
+    g_forced = how == PINNED_ABOVE || (how == BY_KEYS && OverWindow());
+    SetWindowPos(g_wnd, how == PINNED_BEHIND ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly | SWP_SHOWWINDOW);
+    if (how == PINNED_BEHIND) TellPin();
     Paint();
     GdiFlush();
     Cloak(FALSE);
@@ -796,9 +822,9 @@ static void Open(int how, POINT at) {
     SetTimer(g_wnd, TM_TICK, kTickMs, nullptr);
     LookAgain();
 }
-static void Wake() {                      // pinned and behind the windows, it only works while it is used or something changes
-    if (!g_pinned || Raised()) return;
-    g_away = 0;
+static void Wake() {                      // pinned, it only works while it is used or something changes
+    if (!g_pinned) return;
+    if (!g_open || !Raised()) g_away = 0;
     if (g_open) return;
     g_open = true;
     if (GetForegroundWindow() != g_wnd) g_front = GetForegroundWindow();
@@ -898,7 +924,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE:
         ShutNow();
-        if (g_pinned) Open(BY_PIN, g_at);
+        if (g_pinned) Open(g_pinned, g_at);
         return 0;
     case WM_WINDOWPOSCHANGING: {          // behind the windows it is like the desktop: a click does not bring it over them. Only we do
         UINT& flags = reinterpret_cast<WINDOWPOS*>(lp)->flags;
@@ -908,7 +934,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (reinterpret_cast<HWND>(lp) != g_bar) break;
         Wake();                           // a screen reader presses it without the mouse or the keys
-        Pin(!g_pinned);
+        Pin(g_forced && g_pinned != PINNED_ABOVE ? PINNED_ABOVE : g_pinned ? 0 : PINNED_BEHIND);
         return 0;
     case WM_NOTIFY:
         if (reinterpret_cast<NMHDR*>(lp)->hwndFrom != g_bar || reinterpret_cast<NMHDR*>(lp)->code != NM_CUSTOMDRAW) break;
@@ -964,7 +990,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_END:
         if (wp) ShowIcons();
-        g_pinned = false;
+        g_pinned = 0;
         ShutNow();
         ShowWindow(h, SW_HIDE);           // if it was behind the windows
         g_over = true;                    // not WM_QUIT: it would cancel what is being done, as a copy that is asking something

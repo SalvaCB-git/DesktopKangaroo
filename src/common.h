@@ -12,12 +12,13 @@ enum : UINT {
     WM_END,                               // resident -> drawer: end; wParam = TRUE to show the icons of the desktop again
     WM_READY,                             // drawer -> resident: it can be opened; lParam = its window
     WM_RENEW,                             // drawer -> resident: replace me
-    WM_PIN                                // drawer -> resident: wParam = it is pinned; lParam = where it was opened
+    WM_PIN                                // drawer -> resident: wParam = 0, or how it is pinned; lParam = where it was opened
 };
 // To put the drawer over the windows or behind them. The shell leaves hidden windows of other threads that belong to it: without
 // SWP_NOOWNERZORDER they go too, and it waits for those threads or stays where it is.
 constexpr UINT kOrderOnly = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-enum Opener { BY_MOUSE, BY_DRAG, BY_KEYS, BY_PIN };          // BY_PIN: pinned, where another drawer was
+// How the drawer is opened. The last two are also how it is pinned: that way another one goes on in its place.
+enum Opener { BY_MOUSE, BY_DRAG, BY_KEYS, PINNED_BEHIND, PINNED_ABOVE };
 
 #define EXPLORER_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
 constexpr wchar_t kAppKey[]    = L"Software\\" APP;

@@ -9,12 +9,12 @@
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 STRINGTABLE
 BEGIN
-    IDS_PIN    "Pin to the desktop"
+    IDS_PIN    "Pin"
     IDS_SPARE  "Not in use yet"
 END
 LANGUAGE LANG_SPANISH, SUBLANG_SPANISH_MODERN
 STRINGTABLE
 BEGIN
-    IDS_PIN    "Fijar en el escritorio"
+    IDS_PIN    "Fijar"
     IDS_SPARE  "Sin función todavía"
 END
