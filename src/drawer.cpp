@@ -540,6 +540,82 @@ static void Theme() {
     InvalidateRect(g_bar, nullptr, TRUE);
     g_themed = true;
 }
+// What is dropped on the buttons is moved to the downloads, by the shell: as when it is dropped on that folder
+static struct : IDropTarget {
+    IDropTarget* folder;                  // while something is over the buttons
+    IDropTargetHelper* picture;           // of what is being dragged
+    std::vector<std::wstring> files;
+    DWORD can;
+
+    // Windows would copy what comes from another disk. Ctrl, Shift and Alt still choose, and what is not a file goes as always
+    DWORD Keys(DWORD keys) const {
+        return !files.empty() && can & DROPEFFECT_MOVE && !(keys & (MK_CONTROL | MK_SHIFT | MK_ALT)) ? keys | MK_SHIFT : keys;
+    }
+    void Lit(DWORD effect) { SendMessageW(g_bar, TB_MARKBUTTON, IDS_DOWNLOADS, effect != DROPEFFECT_NONE); }
+    void End() {
+        if (folder) folder->Release();
+        if (picture) picture->Release();
+        folder = nullptr;
+        picture = nullptr;
+        Lit(DROPEFFECT_NONE);
+    }
+    STDMETHODIMP QueryInterface(REFIID id, void** out) override {
+        *out = id == IID_IUnknown || id == IID_IDropTarget ? this : nullptr;
+        return *out ? S_OK : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 1; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP DragEnter(IDataObject* data, DWORD keys, POINTL at, DWORD* effect) override {
+        End();
+        can = *effect;
+        files.clear();
+        FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM medium;
+        if (SUCCEEDED(data->GetData(&format, &medium))) {
+            wchar_t path[MAX_PATH];
+            const HDROP drop = static_cast<HDROP>(medium.hGlobal);
+            for (UINT i = 0; DragQueryFileW(drop, i, path, MAX_PATH); i++) files.push_back(path);
+            ReleaseStgMedium(&medium);
+        }
+        const std::wstring to = KnownFolder(FOLDERID_Downloads);
+        PIDLIST_ABSOLUTE id = nullptr;
+        IShellFolder* downloads = nullptr;
+        const bool there = !files.empty() && !lstrcmpiW(files[0].substr(0, files[0].rfind(L'\\') + 1).c_str(), to.c_str());
+        if (!there && SUCCEEDED(SHParseDisplayName(to.c_str(), nullptr, &id, 0, nullptr))) SHBindToObject(nullptr, id, nullptr, IID_PPV_ARGS(&downloads));
+        CoTaskMemFree(id);
+        if (downloads) {
+            downloads->CreateViewObject(g_wnd, IID_PPV_ARGS(&folder));
+            downloads->Release();
+        }
+        if (!folder || FAILED(folder->DragEnter(data, Keys(keys), at, effect))) *effect = DROPEFFECT_NONE;
+        POINT p = {at.x, at.y};
+        if (SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picture))))
+            picture->DragEnter(g_bar, data, &p, *effect);
+        Lit(*effect);
+        return S_OK;
+    }
+    STDMETHODIMP DragOver(DWORD keys, POINTL at, DWORD* effect) override {
+        if (!folder || FAILED(folder->DragOver(Keys(keys), at, effect))) *effect = DROPEFFECT_NONE;
+        POINT p = {at.x, at.y};
+        if (picture) picture->DragOver(&p, *effect);
+        Lit(*effect);
+        return S_OK;
+    }
+    STDMETHODIMP DragLeave() override {
+        if (folder) folder->DragLeave();
+        if (picture) picture->DragLeave();
+        End();
+        return S_OK;
+    }
+    STDMETHODIMP Drop(IDataObject* data, DWORD keys, POINTL at, DWORD* effect) override {
+        POINT p = {at.x, at.y};
+        if (picture) picture->Drop(data, &p, *effect);
+        if (folder) for (const std::wstring& file : files) Downloads::Came(PathFindFileNameW(file.c_str()));
+        if (!folder || FAILED(folder->Drop(data, Keys(keys), at, effect))) *effect = DROPEFFECT_NONE;
+        End();
+        return S_OK;
+    }
+} g_toDownloads;
 static void MakeBar() {
     g_bar = MakeToolbar(g_wnd, TBSTYLE_TOOLTIPS);
     const HWND tips = reinterpret_cast<HWND>(SendMessageW(g_bar, TB_GETTOOLTIPS, 0, 0));
@@ -547,10 +623,11 @@ static void MakeBar() {
     AddButton(g_bar, IDS_PIN, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_CHECK);
     AddButton(g_bar, IDS_DOWNLOADS, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_BUTTON);
     AddButton(g_bar, IDS_SPARE, TBSTATE_WRAP, BTNS_BUTTON);
+    RegisterDragDrop(g_bar, &g_toDownloads);
 }
 static LRESULT DrawButton(const NMCUSTOMDRAW& d) {
     if (d.dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_NOTIFYITEMDRAW;
-    const bool on = d.uItemState & CDIS_CHECKED;
+    const bool on = d.uItemState & (CDIS_CHECKED | CDIS_MARKED);             // marked: something is going to be dropped on it
     RECT r = d.rc;
     Light(d.hdc, r, on ? LISS_SELECTED : d.uItemState & CDIS_HOT ? LISS_HOT : 0);
     if (d.uItemState & CDIS_DISABLED) SetTextColor(d.hdc, FaintColour());
@@ -629,6 +706,9 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
     static LONG above;
     POINT cell = {100, 100};
     int n = 0;
+    // First of all in its monitor: there the view takes the scale of that one
+    if (MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONULL) != MonitorFromRect(&g_monitor, MONITOR_DEFAULTTONEAREST))
+        SetWindowPos(g_wnd, nullptr, g_monitor.left, g_monitor.top, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
     g_folderView->GetSpacing(&cell);
     g_folderView->ItemCount(SVGIO_ALLVIEW, &n);
     const LONG screen = g_monitor.right - g_monitor.left, side = cell.x / 2, gap = cell.x / 9;

@@ -15,6 +15,7 @@ constexpr int  kStep = 5;                 // how many are seen, and how many mor
 constexpr int  kPad = 4, kFoot = 36;      // around everything, and how high the buttons are
 constexpr UINT kLaterMs = 200;            // several changes together are one
 enum : UINT { WM_ACT = WM_APP + 1, WM_NOTICE };
+constexpr wchar_t kCameKey[] = L"Software\\" APP L"\\Came";
 enum Act { OPEN, DRAG, MENU, RENAME };    // posted by the list, which may be gone when they end
 enum : UINT_PTR { TM_FILL = 1, TM_CLOSE };
 
@@ -34,12 +35,13 @@ static UINT g_button;
 static HFONT g_font;
 static ULONG g_watch;
 static int g_rows;                        // that the user wants to see
+static int g_high;                        // a row. Only a list that is not empty knows it
 static bool g_held;                       // a menu, a drag or a question of ours: it does not close, though another window is the active one
 static bool g_naming;                     // the user has asked for a new name. A slow click also asks for it, and here it does not count
 static bool g_stale;                      // something has changed: List() is going to run
 static bool g_done;                       // something has been opened: the second click of who clicks twice must not go to what is under it
 
-static int Px(int n) { return MulDiv(n, GetDpiForSystem(), 96); }        // like the icons, the same on every monitor
+static int Px(int n) { return MulDiv(n, GetDpiForWindow(GetParent(g_bar)), 96); }            // the scale of the monitor
 static std::wstring Text(UINT id) { wchar_t s[64]; return {s, static_cast<size_t>(LoadStringW(nullptr, id, s, 64))}; }
 static int Chosen() { return ListView_GetNextItem(g_list, -1, LVNI_SELECTED); }
 static void Choose(int i) {
@@ -50,8 +52,29 @@ static void Choose(int i) {
 
 // ---------------------------------------------------------------- What there is
 static ULONGLONG Number(FILETIME t) { return static_cast<ULONGLONG>(t.dwHighDateTime) << 32 | t.dwLowDateTime; }
+static ULONGLONG Now() { FILETIME t; GetSystemTimeAsFileTime(&t); return Number(t); }
+constexpr ULONGLONG kMinute = 600000000, kDay = kMinute * 60 * 24;
+// A file that is moved keeps its dates, so when it came is written apart
+static void Write(const std::wstring& name, ULONGLONG when) {
+    RegSetKeyValueW(HKEY_CURRENT_USER, kCameKey, name.c_str(), REG_QWORD, &when, sizeof when);
+}
+void Came(const std::wstring& name) { Write(name, Now()); }
+static void ReadCame() {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kCameKey, 0, KEY_READ | KEY_SET_VALUE, &key)) return;
+    std::vector<std::wstring> gone;
+    wchar_t name[MAX_PATH];
+    ULONGLONG when;
+    for (DWORD i = 0, n = MAX_PATH, cb = sizeof when; !RegEnumValueW(key, i, name, &n, nullptr, nullptr, reinterpret_cast<BYTE*>(&when), &cb);
+         i++, n = MAX_PATH, cb = sizeof when) {
+        const auto f = std::find_if(g_files.begin(), g_files.end(), [&](const File& f) { return f.name == name; });
+        if (f != g_files.end()) f->when = std::max(f->when, when);
+        else if (when + kDay < Now()) gone.push_back(name);  // before, it may be still coming
+    }
+    for (const std::wstring& n : gone) RegDeleteValueW(key, n.c_str());
+    RegCloseKey(key);
+}
 static std::wstring When(ULONGLONG when) {
-    constexpr ULONGLONG kMinute = 600000000, kDay = kMinute * 60 * 24;
     FILETIME now, at = {static_cast<DWORD>(when), static_cast<DWORD>(when >> 32)};
     GetSystemTimeAsFileTime(&now);
     const ULONGLONG minutes = Number(now) > when ? (Number(now) - when) / kMinute : 0;
@@ -108,6 +131,7 @@ static void List() {
         } while (FindNextFileW(find, &f));
         FindClose(find);
     }
+    ReadCame();
     std::sort(g_files.begin(), g_files.end(), [](const File& a, const File& b) { return a.when != b.when ? a.when > b.when : a.name < b.name; });
     ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED);
     ListView_SetItemCountEx(g_list, static_cast<int>(g_files.size()), LVSICF_NOSCROLL);
@@ -127,16 +151,14 @@ static void Place() {                     // under the drawer, as high as its ro
     MONITORINFO mi = {};
     mi.cbSize = sizeof mi;
     GetMonitorInfoW(MonitorFromWindow(GetParent(g_bar), MONITOR_DEFAULTTONEAREST), &mi);
-    static int high;                      // a row. Only a list that is not empty knows it
-    if (SendMessageW(g_list, LVM_GETITEMRECT, 0, reinterpret_cast<LPARAM>(&row)) && row.bottom > row.top) high = row.bottom - row.top;
-    if (!high) high = Px(48);
+    if (SendMessageW(g_list, LVM_GETITEMRECT, 0, reinterpret_cast<LPARAM>(&row)) && row.bottom > row.top) g_high = row.bottom - row.top;
     const int pad = Px(kPad), foot = Px(kFoot), width = Px(340), top = r.bottom + Px(8), rest = 3 * pad + foot;
-    const int most = std::max(1, static_cast<int>(mi.rcWork.bottom - top - rest - pad) / high);
+    const int most = std::max(1, static_cast<int>(mi.rcWork.bottom - top - rest - pad) / g_high);
     const int rows = std::clamp(std::min(g_rows, static_cast<int>(g_files.size())), 1, most);
-    SetWindowPos(g_list, nullptr, pad, pad, width - 2 * pad, rows * high, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g_list, nullptr, pad, pad, width - 2 * pad, rows * g_high, SWP_NOZORDER | SWP_NOACTIVATE);
     SendMessageW(g_foot, TB_SETBUTTONSIZE, 0, MAKELPARAM(width / 2 - pad, foot));
-    SetWindowPos(g_foot, nullptr, pad, rows * high + 2 * pad, 2 * (width / 2 - pad), foot, SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(g_wnd, nullptr, r.left, top, width, rows * high + rest, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g_foot, nullptr, pad, rows * g_high + 2 * pad, 2 * (width / 2 - pad), foot, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g_wnd, nullptr, r.left, top, width, rows * g_high + rest, SWP_NOZORDER | SWP_NOACTIVATE);
     GetClientRect(g_list, &r);
     ListView_SetColumnWidth(g_list, 0, r.right);
     More();
@@ -156,18 +178,22 @@ static LRESULT DrawRow(const NMCUSTOMDRAW& d) {
     if (i >= static_cast<int>(g_files.size()) || !SendMessageW(g_list, LVM_GETITEMRECT, i, reinterpret_cast<LPARAM>(&r))) return CDRF_SKIPDEFAULT;
     File& f = Seen(i);
     Light(d.hdc, r, i == Chosen() ? LISS_HOT : 0);
+    // Windows keeps these icons in the size of the main monitor
     IImageList* icons = nullptr;
-    int cx = 0, cy = 0;
-    if (SUCCEEDED(SHGetImageList(SHIL_LARGE, IID_PPV_ARGS(&icons)))) {
-        icons->GetIconSize(&cx, &cy);
-        ImageList_Draw(IImageListToHIMAGELIST(icons), f.icon, d.hdc, r.left + Px(8), (r.top + r.bottom - cy) / 2, ILD_TRANSPARENT);
+    const int size = Px(32);
+    if (SUCCEEDED(SHGetImageList(size > GetSystemMetrics(SM_CXICON) ? SHIL_EXTRALARGE : SHIL_LARGE, IID_PPV_ARGS(&icons)))) {
+        IMAGELISTDRAWPARAMS icon = {};
+        icon.cbSize = sizeof icon; icon.himl = IImageListToHIMAGELIST(icons); icon.i = f.icon; icon.hdcDst = d.hdc;
+        icon.x = r.left + Px(8); icon.y = (r.top + r.bottom - size) / 2; icon.cx = icon.cy = size;
+        icon.rgbBk = icon.rgbFg = CLR_NONE; icon.fStyle = ILD_TRANSPARENT | ILD_SCALE;
+        icons->Draw(&icon);
         icons->Release();
     }
     if (i == Chosen() && ListView_GetEditControl(g_list)) return CDRF_SKIPDEFAULT;           // its name is in the box
     const HGDIOBJ font = SelectObject(d.hdc, g_font);
     TEXTMETRICW t;
     GetTextMetricsW(d.hdc, &t);
-    r.left += Px(18) + cx;
+    r.left += Px(18) + size;
     r.right -= Px(8);
     r.top = (r.top + r.bottom) / 2 - t.tmHeight;
     constexpr UINT how = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
@@ -251,7 +277,17 @@ static void Rename(int i, PCUITEMID_CHILD id, const std::wstring& name) {
         g_naming = false;
         return;
     }
-    g_folder->SetNameOf(GetParent(g_bar), id, name.c_str(), SHGDN_INFOLDER | SHGDN_FOREDITING, nullptr);           // it asks and complains by itself
+    ULONGLONG when;
+    DWORD cb = sizeof when;
+    const bool came = !RegGetValueW(HKEY_CURRENT_USER, kCameKey, g_files[i].name.c_str(), RRF_RT_REG_QWORD, nullptr, &when, &cb);
+    IShellFolder* folder = g_folder;      // it asks and complains by itself, and the list may be closed meanwhile
+    PITEMID_CHILD renamed = nullptr;
+    STRRET text;
+    wchar_t path[MAX_PATH];
+    folder->SetNameOf(GetParent(g_bar), id, name.c_str(), SHGDN_INFOLDER | SHGDN_FOREDITING, &renamed);
+    if (came && renamed && SUCCEEDED(folder->GetDisplayNameOf(renamed, SHGDN_FORPARSING, &text)) && SUCCEEDED(StrRetToBufW(&text, renamed, path, MAX_PATH)))
+        Write(PathFindFileNameW(path), when);
+    CoTaskMemFree(renamed);
 }
 static void Do(Act what, int i) {
     const std::wstring typed = std::move(g_typed);
@@ -442,20 +478,22 @@ void Open(HWND bar, UINT button, std::wstring folder) {
     const HWND drawer = GetParent(bar);
     const HINSTANCE inst = GetModuleHandleW(nullptr);
     const bool keys = GetFocus() == bar;
+    RECT at;
+    GetWindowRect(drawer, &at);
     g_bar = bar; g_button = button; g_dir = std::move(folder); g_rows = kStep; g_done = g_naming = g_stale = false;
     g_typed.clear();
     WNDCLASSW wc = {};
     wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = APP L".Downloads"; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
     g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, Text(IDS_DOWNLOADS).c_str(), WS_POPUP | WS_CLIPCHILDREN,
-                            0, 0, 0, 0, drawer, nullptr, inst, nullptr);
+                            at.left, at.top, 1, 1, drawer, nullptr, inst, nullptr);            // from the first moment in its monitor, for the scale
     if (!g_wnd) return;
     SendMessageW(g_wnd, WM_NCACTIVATE, TRUE, 0);
     Cloak(g_wnd, TRUE);
     Glass(g_wnd);
     NONCLIENTMETRICSW m = {};
     m.cbSize = sizeof m;
-    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof m, &m, 0);
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof m, &m, 0, GetDpiForWindow(drawer));
     g_font = CreateFontIndirectW(&m.lfMessageFont);
     g_list = CreateWindowExW(0, WC_LISTVIEWW, Text(IDS_DOWNLOADS).c_str(), WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_OWNERDATA |
                              LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_EDITLABELS, 0, 0, 0, 0, g_wnd, nullptr, inst, nullptr);
@@ -468,6 +506,7 @@ void Open(HWND bar, UINT button, std::wstring folder) {
     LVCOLUMNW column = {};
     ListView_InsertColumn(g_list, 0, &column);
     SetWindowSubclass(g_list, ListProc, 1, 0);
+    g_high = Px(48);
     g_foot = MakeToolbar(g_wnd, 0);
     AddButton(g_foot, IDS_MORE, TBSTATE_ENABLED, BTNS_BUTTON);
     AddButton(g_foot, IDS_FOLDER, TBSTATE_ENABLED, BTNS_BUTTON);
