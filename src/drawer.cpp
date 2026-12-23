@@ -225,7 +225,15 @@ static void WriteWayBack() {              // for when nobody is left to show the
     RegSetKeyValueW(HKEY_CURRENT_USER, kRunOnceKey, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * sizeof(wchar_t));
     RegWrite(kAppKey, kHiddenVal, 1);
 }
+// At the sign-in Windows may start the program and --restore at the same time. Without turns, one would show the icons that the other
+// has just hidden, and forget that they have to be shown again.
+struct Turn {
+    const HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\" APP L".Icons");
+    Turn() { WaitForSingleObject(mutex, 5000); }
+    ~Turn() { ReleaseMutex(mutex); CloseHandle(mutex); }
+};
 static void HideIcons() {
+    const Turn turn;
     IFolderView2* real = RealDesktop();
     DWORD flags = 0;
     if (!real) return;
@@ -826,11 +834,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     OleInitialize(nullptr);
     if (wcsstr(args, L"--restore")) {     // both programs died with the icons hidden, or the session ended
         for (int i = 0; i < 20 && RegRead(kAppKey, kHiddenVal, 0); i++) {
+            if (i) Sleep(500);            // at the sign-in there may be no desktop yet
+            const Turn turn;
             if (FindWindowW(APP, nullptr)) {                 // they are running, and Windows has just used up the note
                 WriteWayBack();
                 break;
             }
-            if (i) Sleep(500);            // at the sign-in there may be no desktop yet
             ShowIcons();
         }
         return 0;
