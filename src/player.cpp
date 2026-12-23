@@ -66,6 +66,7 @@ static void Pill(RGBQUAD* bits, int line, const RECT& r, COLORREF c) {        //
 }
 static void DrawBar(HWND h) {
     PAINTSTRUCT ps;
+    InvalidateRect(h, nullptr, FALSE);    // all of it: the control only asks for where its own thumb would be
     const HDC screen = BeginPaint(h, &ps);
     HDC dc;
     RECT all;
