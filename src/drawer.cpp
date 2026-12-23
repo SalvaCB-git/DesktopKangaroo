@@ -604,7 +604,9 @@ static bool Busy() {                      // a menu, a rename, a drag or a quest
     return t.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE) || t.hwndCapture || ListView_GetEditControl(g_list) ||
            !IsWindowEnabled(g_wnd) || GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0;
 }
-static void Place() {                     // at the top of the monitor, as big as it needs
+static void Place(bool opening) {         // at the top of the monitor, as big as it needs
+    static POINT was;
+    static LONG above;
     POINT cell = {100, 100};
     int n = 0;
     g_folderView->GetSpacing(&cell);
@@ -613,16 +615,40 @@ static void Place() {                     // at the top of the monitor, as big a
     const LONG columns = std::max(1L, (screen - 2 * side - 2 * gap) / cell.x), rows = (n + columns - 1) / columns;
     const LONG fit = std::clamp((g_monitor.bottom - g_monitor.top - 3 * gap) / cell.y, 1L, kMaxRows);       // the biggest icons
     const bool scrolls = rows > fit;
-    LONG bottom = scrolls ? fit * cell.y : cell.y / 2;       // of the lowest name
-    RECT r;
-    for (int i = 0; i < n && !scrolls; i++) if (ListView_GetItemRect(g_list, i, &r, LVIR_SELECTBOUNDS)) bottom = std::max(bottom, r.bottom);
-    const LONG height = bottom + 2 * gap, width = std::clamp<LONG>(n, std::min(kMinColumns, columns), columns) * cell.x + 2 * side;
-    const bool changed = g_margin.x != side || g_margin.y != gap;
-    g_margin = {side, gap};
+
+    // What is centred are the boxes of the icons, with their names. The view leaves a few pixels of its own before the first one. The
+    // boxes that fit are enough to know how they are: with a thousand icons, asking for all would delay the opening.
+    RECT box = {0, 0, cell.x, cell.y / 2};
+    LONG low = 0;
+    std::vector<LONG> heights;
+    for (LONG i = std::min<LONG>(n, fit * columns); i--;) {
+        if (!ListView_GetItemRect(g_list, i, &box, LVIR_SELECTBOUNDS)) continue;
+        heights.push_back(box.bottom - box.top);
+        low = std::max(low, box.bottom);
+    }
+    if (heights.empty()) heights.push_back(box.bottom);
+    const auto inside = [](LONG at, LONG size) { return (at + size / 2) % size - size / 2; };        // of its cell, wherever that is
+    const LONG left = inside(box.left, cell.x), first = inside(box.top + GetScrollPos(g_list, SB_VERT), cell.y);
+    // Names have one line or two. There is as much space above as under what most of them have, and there the others have their second
+    // line. While it is open nothing moves: the name of the chosen icon is seen whole, with all its lines.
+    std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+    const LONG usual = heights[heights.size() / 2];
+    if (opening || cell.x != was.x || cell.y != was.y) above = gap + *std::max_element(heights.begin(), heights.end()) - usual;
+    was = cell;
+
+    const LONG across = std::clamp<LONG>(n, 1, columns), width = std::max(across, std::min(kMinColumns, columns)) * cell.x + 2 * side;
+    LONG height = 2 * above + (std::clamp(rows, 1L, fit) - 1) * cell.y + usual;
+    // A name may be longer now than when it opened. At the opening the icons are still in the rows that they had in the other monitor.
+    if (!opening && !scrolls) height = std::max(height, above + low - first + gap);
+    const LONG top = above - first;
+    const POINT margin = {(width - (across - 1) * cell.x - (box.right - box.left)) / 2 - left, scrolls ? 0 : top};
+    const bool changed = g_margin.x != margin.x || g_margin.y != margin.y;
+    g_margin = margin;
     // With nothing to scroll, the view goes on beyond the panel, out of sight. Else a very long name brings scroll bars, and what is
-    // new has to go to another row until the panel is wider.
-    SetWindowPos(g_view, nullptr, 0, 0, columns * cell.x + 2 * side, scrolls ? height : g_monitor.bottom - g_monitor.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+    // new has to go to another row until the panel is wider. When it scrolls, the space above and under is not of the list: it takes
+    // its whole window for what is seen, and the last names would be cut.
+    if (scrolls) SetWindowPos(g_view, nullptr, 0, top, width, height - top - gap, SWP_NOZORDER | SWP_NOACTIVATE);
+    else SetWindowPos(g_view, nullptr, 0, 0, columns * cell.x + side + margin.x, g_monitor.bottom - g_monitor.top, SWP_NOZORDER | SWP_NOACTIVATE);
     if (changed) SetWindowPos(g_list, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     SetWindowPos(g_wnd, nullptr, g_monitor.left + (screen - width) / 2, g_monitor.top + gap, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -674,7 +700,7 @@ static void Open(int how, POINT at) {
     g_away = 0;
     Theme();
     // Complete and painted before it is seen
-    Place();
+    Place(true);
     SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     Paint();
     GdiFlush();
@@ -692,7 +718,7 @@ static void Tick() {
     if (g_busy) KeepOrder();
     g_busy = false;
     Tidy();
-    Place();
+    if (g_state == SETTLED) Place(false); // not while it lists everything again: it would be seen empty, and small
     POINT p; GetCursorPos(&p);
     RECT r; GetWindowRect(g_wnd, &r);
     r.top = g_monitor.top;                // the gap above is not outside
@@ -753,7 +779,7 @@ static void Listed() {                    // at the start, after every refresh a
     keep = again = false;
     ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     if (g_open) return;
-    Place();
+    Place(true);
     ShowWindow(g_wnd, SW_SHOWNOACTIVATE); // cloaked: it reads the icons now, and not when it is opened
     Paint();
     RestLater(1500);
@@ -803,6 +829,19 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETFOCUS:
         SetFocus(g_list);
         return 0;
+    case WM_ERASEBKGND: {                 // above and under a view that scrolls
+        RECT r;
+        GetClientRect(h, &r);
+        SetDCBrushColor(reinterpret_cast<HDC>(wp), g_back);
+        FillRect(reinterpret_cast<HDC>(wp), &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        return 1;
+    }
+    case WM_MOUSEWHEEL: {                 // there too, the wheel is for the list. What the list does not use comes here as well
+        RECT r = {};
+        GetWindowRect(g_view, &r);
+        if (!PtInRect(&r, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) SendMessageW(g_list, msg, wp, MAKELPARAM(r.left, r.top));
+        return 0;
+    }
     case WM_SETTINGCHANGE:                // the options of Explorer. Not the colours: Open() looks at them
         if (lp && !lstrcmpiW(reinterpret_cast<const wchar_t*>(lp), L"Environment")) RenewEnvironment();
         else if (g_view && !(lp && !lstrcmpiW(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet")))
