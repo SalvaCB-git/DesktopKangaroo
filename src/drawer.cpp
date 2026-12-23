@@ -209,27 +209,36 @@ static void CompareFolders() { QueueUserWorkItem(Compare, new Keys(g_shown), WT_
 
 // ---------------------------------------------------------------- Icons of the real desktop
 // The option is "Show desktop icons" of the menu of the desktop: Explorer keeps every icon in its place.
+static void WriteWayBack() {              // for when nobody is left to show them: at the next sign-in Windows runs this once
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    wsprintfW(cmd, L"\"%s\" --restore", exe);
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRunOnceKey, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * sizeof(wchar_t));
+    RegWrite(kAppKey, kHiddenVal, 1);
+}
 static void HideIcons() {
     IFolderView2* real = RealDesktop();
     DWORD flags = 0;
     if (!real) return;
     if (SUCCEEDED(real->GetCurrentFolderFlags(&flags)) && (!(flags & FWF_NOICONS) || RegRead(kAppKey, kHiddenVal, 0))) {
-        // First the way back, for when nobody is left to do it: at the next sign-in Windows runs this once.
-        wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        wsprintfW(cmd, L"\"%s\" --restore", exe);
-        RegSetKeyValueW(HKEY_CURRENT_USER, kRunOnceKey, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * sizeof(wchar_t));
-        RegWrite(kAppKey, kHiddenVal, 1);
+        WriteWayBack();
         real->SetCurrentFolderFlags(FWF_NOICONS, FWF_NOICONS);
     }                                     // else the user had them hidden: they stay that way at the end too
     real->Release();
 }
 static void ShowIcons() {
     if (!RegRead(kAppKey, kHiddenVal, 0)) return;
-    IFolderView2* real = RealDesktop();
-    if (!real || FAILED(real->SetCurrentFolderFlags(FWF_NOICONS, 0)))
-        RegWrite(kAdvancedKey, L"HideIcons", 0);             // the next Explorer reads this
-    if (real) real->Release();
+    const auto hidden = [] { return RegRead(kAdvancedKey, L"HideIcons", 0); };          // Explorer writes it, some ms after the change
+    const HWND progman = FindWindowW(L"Progman", nullptr);
+    if (IFolderView2* real = RealDesktop()) {
+        real->SetCurrentFolderFlags(FWF_NOICONS, 0);
+        real->Release();
+    } else if (progman && hidden())       // COM does not find the desktop at the end of a session, nor during the first half minute
+        // after a crash of Explorer. This is the same option in the menu of the desktop.
+        SendMessageTimeoutW(FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr), WM_COMMAND, 0x7402, 0, SMTO_ABORTIFHUNG,
+                            2000, nullptr);
+    for (int i = 0; i < 25 && hidden(); i++) Sleep(20);
+    if (hidden() || Leaving()) return WriteWayBack();        // to make sure at the next sign-in
     RegDeleteKeyValueW(HKEY_CURRENT_USER, kAppKey, kHiddenVal);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunOnceKey, APP);
 }
@@ -729,8 +738,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         Shut();
         g_over = true;                    // not WM_QUIT: it would cancel what is being done, as a copy that is asking something
         return 0;
-    case WM_ENDSESSION:
-        if (!wp) return 0;
+    case WM_ENDSESSION:                   // from Windows and from the resident
+        if (!wp || g_leaving) return 0;
+        g_leaving = true;
+        PostMessageW(g_resident, WM_ENDSESSION, TRUE, 0);    // else it might start another drawer
         Shut();
         // COM cannot call Explorer from inside a sent message: another thread does it.
         if (const HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
@@ -746,9 +757,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     OleInitialize(nullptr);
-    if (wcsstr(args, L"--restore")) {     // both programs died with the icons hidden
-        for (int i = 0; i < 20 && !FindWindowW(L"Progman", nullptr); i++) Sleep(500);
-        if (!FindWindowW(APP, nullptr)) ShowIcons();
+    if (wcsstr(args, L"--restore")) {     // both programs died with the icons hidden, or the session ended
+        for (int i = 0; i < 20 && RegRead(kAppKey, kHiddenVal, 0); i++) {
+            if (FindWindowW(APP, nullptr)) {                 // they are running, and Windows has just used up the note
+                WriteWayBack();
+                break;
+            }
+            if (i) Sleep(500);            // at the sign-in there may be no desktop yet
+            ShowIcons();
+        }
         return 0;
     }
     g_resident = FindWindowW(APP, nullptr);

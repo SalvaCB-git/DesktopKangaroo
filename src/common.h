@@ -18,7 +18,12 @@ enum : UINT {
 enum Opener { BY_MOUSE, BY_DRAG, BY_KEYS };
 
 constexpr wchar_t kAppKey[]    = L"Software\\" APP;
-constexpr wchar_t kHiddenVal[] = L"IconsHidden";           // exists while it is us who hide the icons, or after a crash
+constexpr wchar_t kHiddenVal[] = L"IconsHidden";           // exists while it is us who hide the icons, or until the next
+                                                           // sign-in if the session or the programs ended that way
+
+// The session is ending. Windows tells the two programs one after the other: the first to hear it tells the other.
+inline bool g_leaving;
+inline bool Leaving() { return g_leaving || GetSystemMetrics(SM_SHUTTINGDOWN); }
 
 inline DWORD RegRead(const wchar_t* key, const wchar_t* val, DWORD def) {
     DWORD v = def, cb = sizeof v;

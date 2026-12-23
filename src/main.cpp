@@ -18,6 +18,7 @@ static int    g_stripCount;
 static bool   g_touched;                  // the pointer is on a strip
 static HANDLE g_process;                  // the drawer
 static HWND   g_drawer;                   // its window, once it can be opened
+static HANDLE g_next;                     // the drawer that will take its place, while it starts
 static int    g_wanted = -1;              // an Opener that came too early
 static DWORD  g_born, g_shutAt;
 static bool   g_failed;                   // the drawer does not work: tell the user
@@ -38,19 +39,28 @@ static HANDLE Run(const wchar_t* args) {
     CloseHandle(pi.hThread);
     return pi.hProcess;
 }
+static void EndNext() {
+    if (!g_next) return;
+    TerminateProcess(g_next, 0);          // it was starting: it has nothing to finish
+    CloseHandle(g_next);
+    g_next = nullptr;
+}
 static void EndDrawer(BOOL showIcons) {
-    if (g_drawer) PostMessageW(g_drawer, WM_END, showIcons, 0);
-    else if (g_process) TerminateProcess(g_process, 0);      // it was starting: it has nothing to finish
+    if (g_drawer) PostMessageW(g_drawer, g_leaving ? WM_ENDSESSION : WM_END, showIcons, 0);
+    else if (g_process) TerminateProcess(g_process, 0);      // it was starting too
     g_drawer = nullptr;
 }
 static void Launch() {
-    EndDrawer(FALSE);                     // the new one takes charge of the hidden icons
     if (g_process) CloseHandle(g_process);
     g_process = Run(L"");
     g_born = GetTickCount();
     if (g_process) return;
     g_failed = true;
     DestroyWindow(g_wnd);
+}
+static void Renew() {                     // the old one is used until the new one is ready: a new Explorer may take half a minute to answer
+    EndNext();
+    g_next = Run(L"");
 }
 static void Open(int how) {
     if (!g_drawer) { g_wanted = how; return; }
@@ -59,7 +69,7 @@ static void Open(int how) {
     PostMessageW(g_drawer, WM_OPEN, how, MAKELPARAM(p.x, p.y));
 }
 static void ShowIconsAgain() {            // only if the drawer could not do it
-    if (!RegRead(kAppKey, kHiddenVal, 0)) return;
+    if (Leaving() || !RegRead(kAppKey, kHiddenVal, 0)) return;
     if (const HANDLE p = Run(L" --restore")) { WaitForSingleObject(p, 5000); CloseHandle(p); }
 }
 
@@ -196,6 +206,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_READY: {
         DWORD pid = 0;
         GetWindowThreadProcessId(reinterpret_cast<HWND>(lp), &pid);
+        if (g_next && pid == GetProcessId(g_next)) {
+            EndDrawer(FALSE);             // the new one has taken charge of the hidden icons
+            CloseHandle(g_process);
+            g_process = g_next;
+            g_next = nullptr;
+            g_born = GetTickCount();
+        }
         if (pid != GetProcessId(g_process)) return 0;        // one that has already been replaced
         g_drawer = reinterpret_cast<HWND>(lp);
         if (g_wanted == BY_KEYS || (g_wanted == BY_MOUSE && g_touched)) Open(g_wanted);
@@ -210,7 +227,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(h, wp);
         [[fallthrough]];
     case WM_RENEW:
-        Launch();
+        Renew();
         return 0;
     case WM_DISPLAYCHANGE:
         MakeStrips();
@@ -218,7 +235,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TRAYICON:
         if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_RBUTTONUP) TrayMenu();
         return 0;
-    case WM_ENDSESSION:                   // the drawer hears it too, and shows the icons
+    case WM_ENDSESSION:                   // from Windows or from the drawer: whoever hears it first tells the other
+        g_leaving = wp;
         if (wp) DestroyWindow(h);
         return 0;
     case WM_DESTROY:
@@ -276,19 +294,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     for (MSG m = {}; m.message != WM_QUIT;) {
         const DWORD count = g_process ? 1 : 0;
         if (MsgWaitForMultipleObjects(count, &g_process, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 && count) {
-            g_drawer = nullptr;           // the drawer has died: start another, unless none of them lasts
+            g_drawer = nullptr;           // the drawer has died: start another, unless none of them lasts or Windows is ending all
             deaths = GetTickCount() - g_born > kSteadyMs ? 1 : deaths + 1;
-            if (deaths < 4) Launch();
+            if (deaths < 4 && !Leaving()) Launch();
             else {
                 CloseHandle(g_process);
                 g_process = nullptr;
-                g_failed = true;
+                g_failed = !Leaving();
                 DestroyWindow(g_wnd);
             }
         }
         while (m.message != WM_QUIT && PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
     }
 
+    EndNext();
     EndDrawer(TRUE);
     if (g_process) WaitForSingleObject(g_process, 3000);     // longer if it is copying something: it ends by itself
     ShowIconsAgain();
