@@ -377,6 +377,11 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         else g_renamed.clear();
     }
     const LRESULT result = later ? TRUE : DefSubclassProc(h, msg, wp, lp);
+    if (code == LVN_GETDISPINFOW) {       // no arrow on the shortcuts. The other marks, as those of OneDrive, are seen
+        static const UINT arrow = INDEXTOOVERLAYMASK(SHGetIconOverlayIndexW(nullptr, IDO_SHGIOI_LINK));
+        LVITEMW& item = reinterpret_cast<NMLVDISPINFOW*>(lp)->item;
+        if (item.mask & LVIF_STATE && (item.state & LVIS_OVERLAYMASK) == arrow) item.state &= ~LVIS_OVERLAYMASK;
+    }
     if ((msg == WM_INITMENU || msg == WM_INITMENUPOPUP) && g_dark) {       // the shell gives its menus a light background
         static HBRUSH back;
         MENUINFO info = {};
