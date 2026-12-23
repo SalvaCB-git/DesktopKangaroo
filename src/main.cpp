@@ -5,7 +5,6 @@
 #include <ole2.h>
 #include <shellapi.h>
 
-constexpr DWORD kReopenMs = 200;          // closing under the pointer uncovers a strip: that is not a touch
 constexpr DWORD kSteadyMs = 60000;        // a drawer that lasted this long was working
 
 constexpr wchar_t kMutex[]      = L"Local\\" APP;
@@ -20,7 +19,7 @@ static HANDLE g_process;                  // the drawer
 static HWND   g_drawer;                   // its window, once it can be opened
 static HANDLE g_next;                     // the drawer that will take its place, while it starts
 static int    g_wanted = -1;              // an Opener that came too early
-static DWORD  g_born, g_shutAt;
+static DWORD  g_born;
 static bool   g_failed;                   // the drawer does not work: tell the user
 static UINT   g_taskbarCreated;
 
@@ -46,7 +45,7 @@ static void EndNext() {
     g_next = nullptr;
 }
 static void EndDrawer(BOOL showIcons) {
-    if (g_drawer) PostMessageW(g_drawer, g_leaving ? WM_ENDSESSION : WM_END, showIcons, 0);
+    if (g_drawer) PostMessageW(g_drawer, g_leaving ? UINT{WM_ENDSESSION} : WM_END, showIcons, 0);
     else if (g_process) TerminateProcess(g_process, 0);      // it was starting too
     g_drawer = nullptr;
 }
@@ -144,7 +143,9 @@ static LRESULT CALLBACK StripProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_touched = true;
             TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
             TrackMouseEvent(&t);
-            if (GetTickCount() - g_shutAt > kReopenMs && InSight()) Open(BY_MOUSE);
+            INPUT_MESSAGE_SOURCE from = {};                  // of Windows itself when the pointer has not moved: a window that
+            GetCurrentInputMessageSource(&from);             // covered the strip has been closed, and that is not a touch
+            if (from.originId != IMO_SYSTEM && InSight()) Open(BY_MOUSE);
         }
         return 0;
     case WM_MOUSELEAVE:
@@ -191,6 +192,7 @@ static void TrayMenu() {
     const HMENU m = CreatePopupMenu();
     AppendMenuW(m, 0, IDS_EXIT, text);
     POINT p; GetCursorPos(&p);
+    ColourMenus();
     SetForegroundWindow(g_wnd);
     const UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, g_wnd, nullptr);
     DestroyMenu(m);
@@ -220,9 +222,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
         return 0;
     }
-    case WM_SHUT:
-        if (wp) g_shutAt = GetTickCount();
-        return 0;
     case WM_TIMER:
         KillTimer(h, wp);
         [[fallthrough]];

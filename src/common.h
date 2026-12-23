@@ -12,7 +12,6 @@ enum : UINT {
     WM_OPEN = WM_APP + 1,                 // resident -> drawer: open; wParam = Opener, lParam = where the pointer is
     WM_END,                               // resident -> drawer: end; wParam = TRUE to show the icons of the desktop again
     WM_READY,                             // drawer -> resident: it can be opened; lParam = its window
-    WM_SHUT,                              // drawer -> resident: it closes; wParam = the pointer is still inside
     WM_RENEW                              // drawer -> resident: replace me
 };
 enum Opener { BY_MOUSE, BY_DRAG, BY_KEYS };
@@ -31,4 +30,26 @@ inline DWORD RegRead(const wchar_t* key, const wchar_t* val, DWORD def) {
 }
 inline void RegWrite(const wchar_t* key, const wchar_t* val, DWORD v) {
     RegSetKeyValueW(HKEY_CURRENT_USER, key, val, REG_DWORD, &v, sizeof v);
+}
+
+// Colours. Nothing is dark, nor glass, in high contrast.
+inline bool HighContrast() {
+    HIGHCONTRASTW contrast = {};
+    contrast.cbSize = sizeof contrast;
+    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0);
+    return contrast.dwFlags & HCF_HIGHCONTRASTON;
+}
+inline bool Dark() {
+    return !HighContrast() &&
+           !RegRead(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", 1);
+}
+// Dark menus have no documented call. These are the ones Explorer uses: SetPreferredAppMode (force dark, force light) and
+// FlushMenuThemes. Without them the menus are light.
+inline void ColourMenus() {
+    const HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+    void* mode = reinterpret_cast<void*>(GetProcAddress(ux, MAKEINTRESOURCEA(135)));
+    void* flush = reinterpret_cast<void*>(GetProcAddress(ux, MAKEINTRESOURCEA(136)));
+    if (!mode || !flush) return;
+    reinterpret_cast<int(WINAPI*)(int)>(mode)(Dark() ? 2 : 3);
+    reinterpret_cast<void(WINAPI*)()>(flush)();
 }

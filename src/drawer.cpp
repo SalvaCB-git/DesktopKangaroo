@@ -1,4 +1,4 @@
-// DesktopKangaroo drawer: the shell's own view of the desktop, in a band at the top of a monitor. It is kept ready, hidden
+// DesktopKangaroo drawer: the shell's own view of the desktop, in a panel at the top of a monitor. It is kept ready, hidden
 // and trimmed between uses. While it runs, the desktop hides its icons with the option that Windows has for that.
 #include "common.h"
 #include <windowsx.h>
@@ -20,14 +20,18 @@ constexpr UINT kAwayMs  = 300;            // how long the pointer must be out to
 constexpr UINT kRestMs  = 20000;          // the shell goes on touching memory for some seconds after closing, and again when
 constexpr UINT kSleepMs = 90000;          // it ends its idle threads: give it back after each
 constexpr LONG kMaxRows = 2;              // the rest scrolls
+constexpr LONG kMinColumns = 4;           // with fewer icons there is still room to drop something and for the menu
 constexpr int  kMinIcon = 33;             // the small ones of the desktop are of 32, but here those have the name beside
 
 constexpr wchar_t kOrderVal[] = L"Order", kSizeVal[] = L"IconSize";
 #define EXPLORER_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
 constexpr wchar_t kAdvancedKey[]    = EXPLORER_KEY L"\\Advanced";
 constexpr wchar_t kSystemIconsKey[] = EXPLORER_KEY L"\\HideDesktopIcons\\NewStartPanel";
-constexpr wchar_t kThemeKey[]       = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr wchar_t kRunOnceKey[]     = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+
+// Of dwmapi.h, which is older here
+enum : DWORD { kDarkFrame = 20, kCorners = 33, kBackdropType = 38 };
+enum { kRound = 2 /*DWMWCP_ROUND*/, kNoBackdrop = 1 /*DWMSBT_NONE*/, kAcrylic = 3 /*DWMSBT_TRANSIENTWINDOW*/ };
 
 enum : UINT_PTR { TM_START = 1, TM_RECHECK, TM_TICK, TM_REST, TM_SLEEP };
 enum : UINT { WM_LISTED = WM_APP + 100, WM_CHANGED, WM_RENAME };
@@ -41,6 +45,7 @@ struct Item {
 };
 
 static HWND g_wnd, g_resident, g_view, g_list;
+static HWND g_front;                      // who had the focus when it was opened
 static IShellFolder* g_desk;
 static IShellView*   g_shellView;
 static IFolderView2* g_folderView;
@@ -51,6 +56,11 @@ static Keys g_new;                        // what has come since it was last ope
 static Keys g_extra;                      // what the real desktop shows and is not in those folders, like the Recycle Bin
 static int  g_iconSize = 48;
 static RECT g_monitor;                    // where it is open, or was
+static POINT g_margin;                    // of the list, at the left and at the top. For the view it always begins at the corner
+static COLORREF g_back, g_text;           // black is glass: what GDI paints has no opacity
+static bool g_dark;                       // the menus and the tips
+static bool g_themed;                     // everything has its colours
+static bool g_theming;                    // Theme() is changing the scroll bar of the list, and not its icons
 static enum { LISTING, LISTED, SETTLED } g_state;            // LISTING: the view is being filled and not everything is there
 static bool g_dragged;                    // something is being dragged from the view
 static bool g_changed;                    // something may have changed: a WM_CHANGED is on its way
@@ -58,7 +68,7 @@ static bool g_placing;                    // ApplyOrder() is moving the icons, a
 static bool g_busy;                       // it is, or was: see Busy(). What changes meanwhile is looked at when it is over
 static bool g_open;
 static bool g_over;                       // told to end
-static bool g_pinned;                     // opened with the keyboard: it waits for the pointer to come
+static int  g_opener;                     // an Opener, until the pointer comes to the panel. Then, -1
 static UINT g_away;                       // milliseconds that the pointer has been out
 
 static void Changed() { if (!g_changed && !g_placing) g_changed = PostMessageW(g_wnd, WM_CHANGED, 0, 0); }
@@ -345,6 +355,13 @@ static void Rename() {
     g_box = box;                          // from now on, what changes in it is what the user writes
 }
 static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_INITMENUPOPUP) {        // what builds the menu leaves it light, with a background of its own
+        static const HBRUSH back = CreateSolidBrush(RGB(44, 44, 44));
+        MENUINFO info = {};
+        info.cbSize = sizeof info; info.fMask = MIM_BACKGROUND; info.hbrBack = back;
+        ColourMenus();
+        if (g_dark) SetMenuInfo(reinterpret_cast<HMENU>(wp), &info);
+    }
     const UINT code = msg == WM_NOTIFY ? reinterpret_cast<NMHDR*>(lp)->code : 0;
     const bool later = code == LVN_BEGINLABELEDITW && g_placing;           // not at each step: Rename() opens it after the last one
     bool byView = false;                  // and not by the user, with a key, a click or by going to another window
@@ -368,13 +385,39 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
 static LRESULT CALLBACK ListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     // The view does not tell when it goes back to its own order, but before that it always stops the drawing of the list.
     if (msg == WM_SETREDRAW && !wp) Changed();
+    if (msg == WM_THEMECHANGED) {
+        if (g_theming) return 0;
+        g_themed = false;                 // the user has changed something in Windows: all again when it opens
+    }
     // The view leaves its window inactive while something is dragged from it: Esc would close the drawer and not cancel the drag.
     if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) SetForegroundWindow(g_wnd);
     if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE && reinterpret_cast<HWND>(lp) == g_box) {
         GetWindowTextW(g_box, g_name, MAX_PATH);
         SendMessageW(g_box, EM_GETSEL, 0, reinterpret_cast<LPARAM>(&g_caret));
     }
-    return DefSubclassProc(h, msg, wp, lp);
+    if (msg == WM_CTLCOLOREDIT && !g_back) {                 // the box to rename
+        static const HBRUSH box = CreateSolidBrush(RGB(48, 48, 48));
+        SetTextColor(reinterpret_cast<HDC>(wp), g_text);
+        SetBkColor(reinterpret_cast<HDC>(wp), RGB(48, 48, 48));
+        return reinterpret_cast<LRESULT>(box);
+    }
+    const LRESULT result = DefSubclassProc(h, msg, wp, lp);
+    if (msg == WM_NCCALCSIZE) {
+        RECT* client = reinterpret_cast<RECT*>(lp);
+        client->left += g_margin.x;
+        client->top += g_margin.y;
+    } else if (msg == WM_NCHITTEST && (result == HTNOWHERE || result == HTBORDER)) {
+        return HTCLIENT;                  // the margins are like any other empty part
+    } else if (msg == WM_NCPAINT) {
+        RECT all;
+        GetWindowRect(h, &all);
+        const HDC dc = GetWindowDC(h);
+        SetDCBrushColor(dc, g_back);
+        for (const RECT& r : {RECT{0, 0, g_margin.x, all.bottom - all.top}, RECT{0, 0, all.right - all.left, g_margin.y}})
+            FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        ReleaseDC(h, dc);
+    }
+    return result;
 }
 
 // ---------------------------------------------------------------- What the view asks of the window that holds it
@@ -457,35 +500,35 @@ static struct Host : IShellBrowser, IServiceProvider, ICommDlgBrowser2, IDispatc
 } g_host;
 
 // ---------------------------------------------------------------- View
-static void Theme() {                     // the colours of Explorer's windows
-    static COLORREF last[2] = {CLR_INVALID, CLR_INVALID};
-    HIGHCONTRASTW contrast = {};
-    contrast.cbSize = sizeof contrast;
-    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0);
-    const bool system = contrast.dwFlags & HCF_HIGHCONTRASTON;
-    const bool dark = !system && !RegRead(kThemeKey, L"AppsUseLightTheme", 1);
-    const COLORREF back = system ? GetSysColor(COLOR_WINDOW) : dark ? RGB(32, 32, 32) : RGB(243, 243, 243);
-    const COLORREF text = system ? GetSysColor(COLOR_WINDOWTEXT) : dark ? RGB(255, 255, 255) : RGB(0, 0, 0);
-    if (back == last[0] && text == last[1]) return;
-    last[0] = back; last[1] = text;
+static void Theme() {                     // glass, like the Start menu, with white names, like the desktop. Or the colours of high contrast
+    const bool glass = !HighContrast(), darkMenus = Dark();
+    const COLORREF back = glass ? RGB(0, 0, 0) : GetSysColor(COLOR_WINDOW);
+    const COLORREF text = glass ? RGB(255, 255, 255) : GetSysColor(COLOR_WINDOWTEXT);
+    if (g_themed && back == g_back && text == g_text && darkMenus == g_dark) return;
+    g_back = back; g_text = text; g_dark = darkMenus;
 
-    // Dark menus have no documented call. These are the ones Explorer uses: SetPreferredAppMode (force dark, force light),
-    // AllowDarkModeForWindow and FlushMenuThemes.
-    const HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
-    const auto call = [ux](int ordinal) { return reinterpret_cast<void*>(GetProcAddress(ux, MAKEINTRESOURCEA(ordinal))); };
-    if (void* f = call(135)) reinterpret_cast<int(WINAPI*)(int)>(f)(dark ? 2 : 3);
-    if (void* f = call(133)) reinterpret_cast<bool(WINAPI*)(HWND, bool)>(f)(g_list, dark);
-    if (void* f = call(136)) reinterpret_cast<void(WINAPI*)()>(f)();
+    const MARGINS frame = {glass ? -1 : 0, 0, 0, 0};
+    const int backdrop = glass ? kAcrylic : kNoBackdrop, corners = kRound;
+    const BOOL dark = TRUE;
+    DwmExtendFrameIntoClientArea(g_wnd, &frame);
+    DwmSetWindowAttribute(g_wnd, kBackdropType, &backdrop, sizeof backdrop);
+    DwmSetWindowAttribute(g_wnd, kCorners, &corners, sizeof corners);
+    DwmSetWindowAttribute(g_wnd, kDarkFrame, &dark, sizeof dark);
     IVisualProperties* look = nullptr;    // the view forgets what is set in its list, but not what is set here
     if (SUCCEEDED(g_shellView->QueryInterface(IID_PPV_ARGS(&look)))) {
-        look->SetTheme(dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+        look->SetTheme(glass ? L"Desktop" : L"Explorer", nullptr);
         look->SetColor(VPCF_BACKGROUND, back);
         look->SetColor(VPCF_TEXTBACKGROUND, back);
         look->SetColor(VPCF_TEXT, text);
         look->Release();
     }
-    const auto brush = reinterpret_cast<LONG_PTR>(CreateSolidBrush(back));
-    DeleteObject(reinterpret_cast<HBRUSH>(SetClassLongPtrW(g_wnd, GCLP_HBRBACKGROUND, brush)));
+    if (glass) {                          // that theme has no dark scroll bar. If the list does not hear of this one, its icons keep that
+        g_theming = true;
+        SetWindowTheme(g_list, L"DarkMode_Explorer", nullptr);
+        g_theming = false;
+    }
+    SetWindowTheme(ListView_GetToolTips(g_list), g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+    g_themed = true;
 }
 static bool MakeView() {
     IDispatch* events = nullptr;
@@ -544,11 +587,6 @@ static void NewFolder() {                 // Ctrl+Shift+N
 // ---------------------------------------------------------------- Open and close
 static void Cloak(BOOL on) { DwmSetWindowAttribute(g_wnd, DWMWA_CLOAK, &on, sizeof on); }
 static void Trim() { SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1)); }
-static bool Inside() {
-    POINT p; GetCursorPos(&p);
-    RECT r; GetWindowRect(g_wnd, &r);
-    return PtInRect(&r, p);
-}
 static bool Busy() {                      // a menu, a rename, a drag or a question
     GUITHREADINFO t = {};
     t.cbSize = sizeof t;
@@ -556,17 +594,26 @@ static bool Busy() {                      // a menu, a rename, a drag or a quest
     return t.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE) || t.hwndCapture || ListView_GetEditControl(g_list) ||
            !IsWindowEnabled(g_wnd) || GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0;
 }
-static void Place() {                     // at the top of the monitor, with the rows it needs
+static void Place() {                     // at the top of the monitor, as big as it needs
     POINT cell = {100, 100};
     int n = 0;
     g_folderView->GetSpacing(&cell);
     g_folderView->ItemCount(SVGIO_ALLVIEW, &n);
-    const LONG width = g_monitor.right - g_monitor.left, columns = std::max(1L, width / cell.x);
-    const LONG rows = (n + columns - 1) / columns, height = std::clamp(rows, 1L, kMaxRows) * cell.y + cell.y / 12;
-    // With nothing to scroll, the view goes on below the band, out of sight: else a very long name brings scroll bars.
-    SetWindowPos(g_view, nullptr, 0, 0, width, rows > kMaxRows ? height : g_monitor.bottom - g_monitor.top,
+    const LONG screen = g_monitor.right - g_monitor.left, side = cell.x / 2, gap = cell.x / 9;
+    const LONG columns = std::max(1L, (screen - 2 * side - 2 * gap) / cell.x), rows = (n + columns - 1) / columns;
+    const bool scrolls = rows > kMaxRows;
+    LONG bottom = scrolls ? kMaxRows * cell.y : cell.y / 2;  // of the lowest name
+    RECT r;
+    for (int i = 0; i < n && !scrolls; i++) if (ListView_GetItemRect(g_list, i, &r, LVIR_SELECTBOUNDS)) bottom = std::max(bottom, r.bottom);
+    const LONG height = bottom + 2 * gap, width = std::clamp<LONG>(n, std::min(kMinColumns, columns), columns) * cell.x + 2 * side;
+    const bool changed = g_margin.x != side || g_margin.y != gap;
+    g_margin = {side, gap};
+    // With nothing to scroll, the view goes on beyond the panel, out of sight. Else a very long name brings scroll bars, and what is
+    // new has to go to another row until the panel is wider.
+    SetWindowPos(g_view, nullptr, 0, 0, columns * cell.x + 2 * side, scrolls ? height : g_monitor.bottom - g_monitor.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(g_wnd, nullptr, g_monitor.left, g_monitor.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (changed) SetWindowPos(g_list, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    SetWindowPos(g_wnd, nullptr, g_monitor.left + (screen - width) / 2, g_monitor.top + gap, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 static void Paint() { RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW); }
 
@@ -576,8 +623,9 @@ static void Shut() {
     EndMenu();                            // the shortcut works with a menu open too
     KillTimer(g_wnd, TM_TICK);
     UnregisterHotKey(g_wnd, 1);
-    PostMessageW(g_resident, WM_SHUT, Inside(), 0);          // before the strip is uncovered
+    if (GetForegroundWindow() == g_wnd) SetForegroundWindow(g_front);      // if it was the desktop, Windows would bring the taskbar out
     ShowWindow(g_wnd, SW_HIDE);
+    SendMessageW(g_wnd, WM_NCACTIVATE, TRUE, 0);             // if it still had the focus, now it is inactive: see there
     Cloak(TRUE);
     ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     SendMessageW(g_list, WM_VSCROLL, SB_TOP, 0);             // the first rows are what is seen when it opens
@@ -605,8 +653,9 @@ static void Open(int how, POINT at) {
     GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
     g_monitor = mi.rcMonitor;
     g_open = true;
+    g_front = GetForegroundWindow();
     g_new.clear();
-    g_pinned = how == BY_KEYS;
+    g_opener = how;
     g_away = 0;
     Theme();
     // Complete and painted before it is seen
@@ -615,6 +664,7 @@ static void Open(int how, POINT at) {
     Paint();
     GdiFlush();
     Cloak(FALSE);
+    SendMessageW(g_list, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS), 0);          // no dotted rectangle until a key moves it
     if (how == BY_KEYS) { SetForegroundWindow(g_wnd); SetFocus(g_list); }
     if (how == BY_MOUSE) RegisterHotKey(g_wnd, 1, MOD_NOREPEAT, VK_ESCAPE);          // it does not have the focus
     SetTimer(g_wnd, TM_TICK, kTickMs, nullptr);
@@ -628,9 +678,15 @@ static void Tick() {
     g_busy = false;
     Tidy();
     Place();
-    const bool inside = Inside();
-    if (inside) g_pinned = false;
-    if (inside || (g_pinned && GetForegroundWindow() == g_wnd)) g_away = 0;
+    POINT p; GetCursorPos(&p);
+    RECT r; GetWindowRect(g_wnd, &r);
+    r.top = g_monitor.top;                // the gap above is not outside
+    const bool inside = PtInRect(&r, p);
+    if (inside) g_opener = -1;
+    // Until the pointer comes, it waits: while it has the focus, or while the pointer is beside it, on its way from the edge
+    const bool waits = g_opener == BY_KEYS ? GetForegroundWindow() == g_wnd
+                                           : g_opener >= 0 && PtInRect(&g_monitor, p) && p.y < r.bottom;
+    if (inside || waits) g_away = 0;
     else if ((g_away += kTickMs) >= kAwayMs) Shut();
 }
 
@@ -695,6 +751,8 @@ static void Listed() {                    // at the start, after every refresh a
 
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_NCACTIVATE:                   // glass is only for active windows, and this one opens without the focus
+        return DefWindowProcW(h, msg, TRUE, lp);
     case WM_OPEN:
         Open(static_cast<int>(wp), {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
         return 0;
@@ -788,6 +846,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, APP, WS_POPUP | WS_CLIPCHILDREN, 0, 0,
                             g_monitor.right, g_monitor.bottom, nullptr, nullptr, inst, nullptr);
     if (!g_wnd) return 1;
+    SendMessageW(g_wnd, WM_NCACTIVATE, TRUE, 0);
     HANDLE wait;
     RegisterWaitForSingleObject(&wait, resident, [](void*, BOOLEAN) { PostMessageW(g_wnd, WM_END, TRUE, 0); }, nullptr,
                                 INFINITE, WT_EXECUTEONLYONCE);
