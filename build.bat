@@ -1,9 +1,11 @@
 @echo off
 rem Usage: build.bat            compiles into bin\
+rem        build.bat package    also makes the installer in dist\ (needs Inno Setup 6)
 rem Needs MinGW-w64 from MSYS2, in the PATH or in C:\msys64.
 setlocal
 cd /d "%~dp0"
 where g++ >nul 2>nul || set "PATH=C:\msys64\mingw64\bin;%PATH%"
+for /f "tokens=3" %%V in ('findstr /c:"#define VERSION " src\version.h') do set "VER=%%~V"
 set APP=bin\DesktopKangaroo
 if not exist bin mkdir bin
 set FLAGS=-std=c++17 -Os -flto -s -static -municode -mwindows -Wall -Wextra -Wno-unknown-pragmas -fno-exceptions -fno-rtti ^
@@ -17,3 +19,10 @@ g++ %FLAGS% src\drawer.cpp bin\drawer.o -o %APP%.Drawer.exe ^
  -lole32 -luuid -ladvapi32 -lshell32 -lshlwapi -lgdi32 -lcomctl32 -ldwmapi -luxtheme || exit /b 1
 del /q bin\*.o
 for %%F in (%APP%*) do echo %%~nxF  %%~zF bytes
+if not "%~1"=="package" exit /b 0
+
+if exist dist rmdir /s /q dist
+for %%D in ("%ProgramFiles(x86)%" "%LOCALAPPDATA%\Programs") do if exist "%%~D\Inno Setup 6\ISCC.exe" set "ISCC=%%~D\Inno Setup 6\ISCC.exe"
+if not defined ISCC echo Inno Setup 6 was not found: the installer was not built.& exit /b 1
+"%ISCC%" /Q /DVersion=%VER% installer\setup.iss || exit /b 1
+dir /b dist
