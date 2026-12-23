@@ -908,8 +908,9 @@ static void Tick() {
     POINT p; GetCursorPos(&p);
     RECT r; GetWindowRect(g_wnd, &r);
     r.top = g_monitor.top;                // the gap above is not outside
-    if (IsWindowVisible(Player::g_wnd)) { RECT s; GetWindowRect(Player::g_wnd, &s); r.bottom = s.bottom; }     // nor that above the strip
-    const bool inside = PtInRect(&r, p);
+    RECT s = {};
+    if (IsWindowVisible(Player::g_wnd)) { GetWindowRect(Player::g_wnd, &s); r.bottom = s.top; }                // nor that above the strip
+    const bool inside = PtInRect(&r, p) || PtInRect(&s, p);
     if (inside) g_opener = -1;
     // Until the pointer comes, it waits: while it has the focus, or while the pointer is beside it, on its way from the edge
     const bool waits = g_opener == BY_KEYS ? Ours(GetForegroundWindow())

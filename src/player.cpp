@@ -14,6 +14,8 @@ using namespace Playing;
 constexpr UINT WM_NOW = WM_APP + 1;
 constexpr int  kPad = 10, kSide = 48;     // around everything, and the art. The rest is as high as it
 constexpr int  kKey = 36, kLine = 18;     // the buttons, and the line of the time
+constexpr int  kGap = 16, kBar = 170;     // between the three parts, and the bar of the time
+constexpr int  kLeast = 64, kMost = 140;  // of the title: the strip is as wide as it needs
 constexpr int  kStep = 5;                 // of the wheel, in the volume
 constexpr LONGLONG kSecond = 10000000;
 constexpr int  kDots = 100;               // the numbers of the buttons that change of program begin here
@@ -22,6 +24,7 @@ static HWND g_title, g_keys, g_time, g_mute, g_volume, g_dots;            // fro
 static HFONT g_font, g_bold, g_glyphs, g_small;
 static std::unique_ptr<Now> g_now;
 static RECT g_place;                      // of the drawer, when it was put under it
+static int g_beside;                      // the bar of the time, for its numbers
 
 static int Px(int n) { return MulDiv(n, GetDpiForWindow(g_wnd), 96); }
 static std::wstring Text(UINT id) { wchar_t s[64]; return {s, static_cast<size_t>(LoadStringW(nullptr, id, s, 64))}; }
@@ -51,7 +54,7 @@ static std::wstring Clock(LONGLONG t) {
 static RECT Bar(HWND h) {                 // what is filled. The numbers are beside that of the time
     RECT r;
     GetClientRect(h, &r);
-    InflateRect(&r, -Px(h != g_time ? 6 : Length() < 3600 * kSecond ? 42 : 56), 0);
+    InflateRect(&r, -(h == g_time ? g_beside : Px(6)), 0);
     return r;
 }
 static void Pill(RGBQUAD* bits, int line, const RECT& r, COLORREF c) {        // with round ends, and smooth
@@ -93,7 +96,7 @@ static void DrawBar(HWND h) {
         const LONG thick = Px(4), knob = Px(used ? 14 : 10), middle = all.bottom / 2, most = std::max<LONG>(1, SendMessageW(h, TBM_GETRANGEMAX, 0, 0));
         const LONG at = bar.left + MulDiv(bar.right - bar.left, SendMessageW(h, TBM_GETPOS, 0, 0), most);
         Pill(bits, line, {bar.left, middle - thick / 2, bar.right, middle - thick / 2 + thick}, FaintColour());
-        if (at - bar.left >= thick) Pill(bits, line, {bar.left, middle - thick / 2, at, middle - thick / 2 + thick}, off ? SoftColour() : TextColour());
+        if (at - bar.left >= thick && (h == g_time || g_now->sound)) Pill(bits, line, {bar.left, middle - thick / 2, at, middle - thick / 2 + thick}, off ? SoftColour() : TextColour());
         if (IsWindowEnabled(h)) Pill(bits, line, {at - knob / 2, middle - knob / 2, at - knob / 2 + knob, middle - knob / 2 + knob}, off ? SoftColour() : TextColour());
         EndBufferedPaint(buffer, TRUE);
     }
@@ -119,6 +122,7 @@ static void SetVolume(int n) {
     SendMessageW(g_volume, TBM_SETPOS, TRUE, std::clamp(n, 0, 100));
     Moved(g_volume);
 }
+static void Place();
 static LRESULT CALLBACK BarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     switch (msg) {
     case WM_ERASEBKGND: return 1;
@@ -139,6 +143,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
         if (GetCapture() != h) return 0;
         ReleaseCapture();
         if (h == g_time) Moved(h);
+        Place();
         return 0;
     case WM_CAPTURECHANGED: case WM_MOUSELEAVE:
         InvalidateRect(h, nullptr, FALSE);
@@ -173,9 +178,9 @@ static LRESULT DrawPart(const NMCUSTOMDRAW& d) {
     RECT r = d.rc;
     const bool dots = bar == g_dots;
     Light(d.hdc, r, d.uItemState & CDIS_HOT && !dots ? LISS_HOT : 0);
-    if (d.uItemState & CDIS_DISABLED) SetTextColor(d.hdc, FaintColour());
+    if (d.uItemState & CDIS_DISABLED || !IsWindowEnabled(bar)) SetTextColor(d.hdc, FaintColour());
     if (dots) Glyph(d.hdc, g_small, d.dwItemSpec == static_cast<DWORD_PTR>(kDots + g_now->at) || d.uItemState & CDIS_HOT ? L"\uEA3B" : L"\uEA3A", r);
-    else if (bar == g_mute) Glyph(d.hdc, g_glyphs, g_now->mute || !g_now->volume ? L"\uE74F" : g_now->volume < 34 ? L"\uE993" : g_now->volume < 67 ? L"\uE994" : L"\uE995", r);
+    else if (bar == g_mute) Glyph(d.hdc, g_glyphs, g_now->mute || (g_now->sound && !g_now->volume) ? L"\uE74F" : g_now->volume < 34 ? L"\uE993" : g_now->volume < 67 ? L"\uE994" : L"\uE995", r);
     else if (bar == g_keys) Glyph(d.hdc, g_glyphs, d.dwItemSpec == IDS_PLAY ? g_now->playing ? L"\uE769" : L"\uE768" :
                                   d.dwItemSpec == IDS_NEXT ? Jumps() ? L"\uEB9D" : L"\uE893" : Jumps() ? L"\uEB9E" : L"\uE892", r);
     else {                                // the art, the title and the artist
@@ -215,29 +220,46 @@ static void Order() {                     // just over the drawer: it may be beh
     if (above == g_wnd) above = GetWindow(g_wnd, GW_HWNDPREV);
     SetWindowPos(g_wnd, above ? above : HWND_TOP, 0, 0, 0, 0, kOrderOnly);
 }
+static int Wide(HFONT font, const std::wstring& text) {
+    const HDC dc = GetDC(g_wnd);
+    const HGDIOBJ was = SelectObject(dc, font);
+    SIZE size = {};
+    GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+    SelectObject(dc, was);
+    ReleaseDC(g_wnd, dc);
+    return size.cx;
+}
+// As small as what it says, and in the middle of the drawer. What is at both sides of the buttons is always as wide, for them to be in the
+// middle too: they do not move from under the pointer when the song changes
 static void Place() {
     const LONG gap = g_place.top - [] { MONITORINFO mi = {}; mi.cbSize = sizeof mi; GetMonitorInfoW(MonitorFromRect(&g_place, MONITOR_DEFAULTTONEAREST), &mi); return mi.rcMonitor.top; }();
-    const int width = g_place.right - g_place.left, pad = Px(kPad), side = Px(kSide), height = side + 2 * pad;
-    const int middle = std::clamp(width * 2 / 5, Px(200), Px(480)), left = (width - middle) / 2, right = left + middle;
+    const int pad = Px(kPad), side = Px(kSide), height = side + 2 * pad, room = g_place.right - g_place.left - 2 * (pad + Px(kGap)), art = side + Px(10);
+    const bool line = Length() > 0, several = g_now->count > 1;
+    const std::wstring& under = g_now->artist.empty() ? g_now->app : g_now->artist;
+    const int text = std::max(Wide(g_bold, g_now->title.empty() ? under : g_now->title), Wide(g_font, under)) + Px(1);
+    g_beside = Wide(g_font, Clock(Length())) + Px(8);
+    int middle = line ? Px(kBar) + 2 * g_beside : 3 * Px(kKey);
+    const int wing = std::clamp(art + text, art + Px(kLeast), std::max(art + Px(kLeast), std::min(art + Px(kMost), (room - middle) / 2)));
+    middle = std::min(middle, room - 2 * wing);
+    const int width = middle + 2 * (wing + Px(kGap) + pad), left = (width - middle) / 2;
     const auto put = [](HWND h, int x, int y, int w, int high, bool seen = true) {
         SetWindowPos(h, nullptr, x, y, w, high, SWP_NOZORDER | SWP_NOACTIVATE | (seen ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     };
     const auto size = [](HWND bar, int w, int h) { SendMessageW(bar, TB_SETBUTTONSIZE, 0, MAKELPARAM(w, h)); };
-    const bool line = Length() > 0, several = g_now->count > 1;
     const int key = Px(kKey), high = side - Px(kLine), top = line ? pad : (height - high) / 2;
-    size(g_title, left - pad, side + Px(8));
-    put(g_title, pad - Px(4), pad - Px(4), left - pad, side + Px(8));
+    size(g_title, wing + Px(8), side + Px(8));
+    put(g_title, pad - Px(4), pad - Px(4), wing + Px(8), side + Px(8));
     size(g_keys, key, high);
     put(g_keys, (width - 3 * key) / 2, top, 3 * key, high);
     put(g_time, left, pad + high, middle, side - high, line);
     // The volume, at the right. If there are dots, over them
-    const int icon = Px(28), bar = std::min(Px(130), width - pad - right - icon), dot = Px(16), up = several ? pad : (height - high) / 2;
+    const int icon = Px(28), bar = wing - icon, dot = Px(16), up = several ? pad : (height - high) / 2;
     size(g_mute, icon, high);
-    put(g_mute, width - pad - bar - icon, up, icon, high, g_now->sound);
-    put(g_volume, width - pad - bar, up, bar, high, g_now->sound);
+    put(g_mute, width - pad - wing, up, icon, high);
+    put(g_volume, width - pad - bar, up, bar, high);
     size(g_dots, dot, side - high);
-    put(g_dots, width - pad - (bar + icon + g_now->count * dot) / 2, pad + high, g_now->count * dot, side - high, several);
-    SetWindowPos(g_wnd, nullptr, g_place.left, g_place.bottom + gap, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    put(g_dots, width - pad - (wing + g_now->count * dot) / 2, pad + high, g_now->count * dot, side - high, several);
+    SetWindowPos(g_wnd, nullptr, (g_place.left + g_place.right - width) / 2, g_place.bottom + gap, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 void Follow() {
     RECT r;
@@ -276,8 +298,10 @@ static void Show(std::unique_ptr<Now> now) {
     if (GetCapture() != g_time) SendMessageW(g_time, TBM_SETRANGEMAX, FALSE, static_cast<LPARAM>(std::max(1LL, Length() / kSecond)));
     if (GetCapture() != g_volume) SendMessageW(g_volume, TBM_SETPOS, FALSE, g_now->volume);
     EnableWindow(g_time, g_now->seek);
+    EnableWindow(g_mute, g_now->sound);
+    EnableWindow(g_volume, g_now->sound);
     Tick();
-    Place();
+    if (GetCapture() != g_time && GetCapture() != g_volume) Place();         // else a bar would change under the pointer that drags it
     if (IsWindowVisible(g_wnd)) { RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN); return; }
     // Complete and painted before it is seen
     Cloak(g_wnd, TRUE);
@@ -375,9 +399,7 @@ void Open(HWND drawer) {
     AddButton(g_mute, IDS_MUTE, TBSTATE_ENABLED, BTNS_BUTTON);
     g_time = MakeBar(IDS_TIME, 30);
     g_volume = MakeBar(IDS_VOLUME, 20);
-    // A video is wider than a cover, if there is room for it
-    const LONG side = Px(kSide), wide = r.right - r.left < Px(700) ? side : side * 16 / 9;
-    Start(g_wnd, WM_NOW, {wide, side});
+    Start(g_wnd, WM_NOW, {Px(kSide), Px(kSide)});
 }
 void Close() {
     if (!g_wnd) return;
