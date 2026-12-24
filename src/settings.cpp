@@ -209,10 +209,22 @@ static void OnCommand(int id, int code) {
         ShowAll();
     }
 }
+static void Centre() {                    // where the mouse is, like the drawer: a game may be running on the other monitor
+    POINT p; GetCursorPos(&p);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof mi;
+    GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi);
+    const RECT& a = mi.rcWork;
+    SetWindowPos(g_dlg, nullptr, a.left, a.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);       // it takes that scale
+    RECT r; GetWindowRect(g_dlg, &r);
+    SetWindowPos(g_dlg, nullptr, (a.left + a.right - (r.right - r.left)) / 2, (a.top + a.bottom - (r.bottom - r.top)) / 2, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
 static INT_PTR CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_INITDIALOG:
         g_dlg = h;
+        Centre();
         Fonts();
         ShowAll();
         ShowNote(Tell() ? 0 : IDS_TAKEN);
