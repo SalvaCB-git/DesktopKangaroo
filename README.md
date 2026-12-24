@@ -1,0 +1,124 @@
+# DesktopKangaroo
+
+*[Leer en español](README.es.md)*
+
+An empty Windows 11 desktop, with everything that was on it in a drawer: take the mouse to the top edge of the screen and
+your folders, files and shortcuts come down, like an auto-hidden taskbar does at the bottom.
+
+<p align="center"><img src="docs/demo.gif" width="800" alt="The mouse goes to the top edge and a glass drawer opens, with the icons, the last downloads and the song that is playing"></p>
+
+**Your files are never moved, renamed or deleted.** Windows hides the icons with its own option, and the drawer is Explorer's
+own view of the desktop: opening, dragging, the right-click menu, renaming, copying and deleting work as always. Close the
+app and the desktop is as it was, with every icon in its place.
+
+It is a small native program (C++ and Win32, no dependencies) that sleeps until it is needed:
+
+| Drawer | Private memory | CPU |
+|---|---|---|
+| Closed | 2.5 MB | 0 % |
+| Open | 7 MB | only while something changes |
+
+<sub>Private working set of its two processes (11 MB of committed memory when closed), on Windows 11 25H2 with an i5-12600KF. It opens in less than 10 ms.</sub>
+
+## Requirements
+
+- Windows 11 24H2 or later, 64-bit (x64).
+- **It has only been tested on 25H2 (build 26200).** It should work on 24H2, but nobody has checked.
+
+## Download
+
+Get it from [Releases](https://github.com/SalvaCB-git/DesktopKangaroo/releases):
+
+- **`DesktopKangaroo-x.y.z-setup.exe`**: installer. It does not ask for administrator rights, starts with Windows, and is
+  removed from *Settings > Apps > Installed apps*.
+- **`DesktopKangaroo-x.y.z-portable.zip`**: extract it anywhere and run `DesktopKangaroo.exe`. It starts with Windows only
+  if you tick the box in its settings.
+
+The files have no digital signature, so Windows SmartScreen will show *"Windows protected your PC"* the first time.
+If you trust this project, choose *More info > Run anyway*. Otherwise, you can [build it yourself](#building).
+
+## How to use it
+
+- **Open it** with the mouse at the top edge of any monitor, where the desktop itself is in sight. Over a window the edge
+  does nothing, so it never gets in the way of tabs or title bars. **Win + Shift + D** opens it anywhere, also over a window.
+- **It closes** when the mouse leaves, with Esc, and after opening something. Never during a menu, a rename or a drag.
+- **Order**: drag the icons to sort them, without gaps, like those of the taskbar. What is new goes last.
+- **Pin** (first button): the drawer stays on the desktop, behind the windows. If you had brought it over a window with the
+  shortcut, it stays above everything until you press the shortcut again.
+- **Downloads** (second button): the last things that came to that folder. Click to open, drag them anywhere, or show five
+  more. Drop a file on the button to move it there.
+- **Now playing**: a strip under the drawer with the song or video of any program that tells Windows about it, such as
+  Spotify or a browser: previous, pause, next, position, and the volume of that program alone. Click the title to go to it.
+
+## Settings
+
+Press the gear in the drawer or the icon in the notification area. Everything applies at once.
+
+| Setting | What it does |
+|---|---|
+| Start with Windows | Opens with your session |
+| With the mouse, at the top edge of the desktop | Turn it off to use only the shortcut |
+| Shortcut | Click it and press another combination with Win, Ctrl or Alt |
+| Show the arrows of the shortcuts | Off by default. It only affects the drawer |
+| Show what is playing, under it | The strip under the drawer |
+| In Spotify, move its own volume bar | Spotify has a volume that Windows does not know. This moves it, in steps of 10 % and with about a second of delay. Off, or if the bar cannot be found, the volume mixer of Windows is used |
+
+The app is in English or Spanish, following the Windows display language.
+
+## If something goes wrong
+
+The app is two programs that watch each other: if the drawer dies, another one opens; if the other one dies, the drawer shows the
+icons on the desktop and closes. If both died at once, the icons would come back at your next sign-in, or as soon as you bring
+them back yourself: right-click the desktop, *View > Show desktop icons*.
+
+## Updating and uninstalling
+
+Install the new version over the old one; your settings and your order are kept. With the portable version, choose *Exit and
+show the desktop icons* in the menu of the icon and extract the new files over the old ones.
+
+To remove it, use *Settings > Apps > Installed apps*. With the portable version, untick *Start with Windows*, exit and delete the folder.
+
+## Known limits
+
+- The edge opens it only in monitors with nothing above them: with one monitor on top of another, use the shortcut in the
+  lower one. Programs that move the pointer by themselves do not open it.
+- It holds up to two rows of icons; the rest scrolls.
+- If you rename a file from another program while many others change, its icon may go to the last place.
+- If your desktop is in a network folder that is not available when the app starts, the order may be lost.
+- Do not run it as administrator: what you open from the drawer would run as administrator too.
+- The strip shows only what programs tell Windows. All the tabs of a browser share one volume, and the volume appears once
+  the program has made a sound.
+- If the window of Spotify has not been seen since it started, its bar may not be found until you open it once.
+- The right-click menu loads extensions of other programs, as Explorer does. A faulty one can close the drawer, which opens again by itself.
+
+## Privacy
+
+It never connects to the Internet. The order of your icons, by name, and the settings live in `HKCU\Software\DesktopKangaroo`,
+and uninstalling deletes them. The portable version leaves that key behind: delete it if you do not come back.
+
+## Building
+
+With MinGW-w64 from [MSYS2](https://www.msys2.org/) (`pacman -S mingw-w64-x86_64-gcc`):
+
+```bat
+build.bat
+```
+
+`build.bat package` also makes the ZIP and, with [Inno Setup 6](https://jrsoftware.org/isinfo.php), the installer.
+Pushing a `v1.2.3` tag makes GitHub Actions build both and publish a release; the tag must match `src/version.h`.
+
+| File | Contents |
+|---|---|
+| `src/main.cpp` | The resident: the edge, the shortcut, the icon, and keeping the drawer alive |
+| `src/drawer.cpp` | The drawer: hosts Explorer's view of the desktop, keeps the order and hides the icons |
+| `src/downloads.cpp` | The list of downloads |
+| `src/player.cpp`, `src/playing.cpp` | The strip of what is playing, and what Windows tells about it |
+| `src/settings.cpp` | The settings window, a separate program so that it uses no memory once closed |
+| `src/common.h` | Names, messages and settings that they share |
+| `installer/setup.iss` | Installer |
+
+`DesktopKangaroo.exe --exit` closes everything and shows the icons again.
+
+## License
+
+[MIT](LICENSE)

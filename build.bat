@@ -1,6 +1,6 @@
 @echo off
 rem Usage: build.bat            compiles into bin\
-rem        build.bat package    also makes the installer in dist\ (needs Inno Setup 6)
+rem        build.bat package    also makes the ZIP and the installer in dist\ (needs Inno Setup 6)
 rem Needs MinGW-w64 from MSYS2, in the PATH or in C:\msys64.
 setlocal
 cd /d "%~dp0"
@@ -23,6 +23,11 @@ for %%F in (%APP%*) do echo %%~nxF  %%~zF bytes
 if not "%~1"=="package" exit /b 0
 
 if exist dist rmdir /s /q dist
+mkdir dist
+for %%F in (LICENSE README.md README.es.md) do copy /y %%F bin >nul || exit /b 1
+rem Windows' own tar: the one from Git or MSYS2 ignores the .zip and writes a tar file.
+"%SystemRoot%\System32\tar.exe" -a -c -f dist\DesktopKangaroo-%VER%-portable.zip -C bin DesktopKangaroo.exe DesktopKangaroo.Drawer.exe ^
+ DesktopKangaroo.Settings.exe LICENSE README.md README.es.md || exit /b 1
 for %%D in ("%ProgramFiles(x86)%" "%LOCALAPPDATA%\Programs") do if exist "%%~D\Inno Setup 6\ISCC.exe" set "ISCC=%%~D\Inno Setup 6\ISCC.exe"
 if not defined ISCC echo Inno Setup 6 was not found: the installer was not built.& exit /b 1
 "%ISCC%" /Q /DVersion=%VER% installer\setup.iss || exit /b 1

@@ -155,18 +155,20 @@ static void Place() {                     // under the drawer, as high as its ro
     const int pad = Px(kPad), foot = Px(kFoot), width = Px(340), top = r.bottom + Px(8), rest = 3 * pad + foot;
     const int most = std::max(1, static_cast<int>(mi.rcWork.bottom - top - rest - pad) / g_high);
     const int rows = std::clamp(std::min(g_rows, static_cast<int>(g_files.size())), 1, most);
-    SetWindowPos(g_list, nullptr, pad, pad, width - 2 * pad, rows * g_high, SWP_NOZORDER | SWP_NOACTIVATE);
+    // Its scroll bar is left out, beyond the edge: Windows paints it black over the glass, and here it is the wheel that scrolls
+    SetWindowPos(g_list, nullptr, pad, pad, width - pad + GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(g_wnd)), rows * g_high,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    ListView_SetColumnWidth(g_list, 0, width - 2 * pad);
     SendMessageW(g_foot, TB_SETBUTTONSIZE, 0, MAKELPARAM(width / 2 - pad, foot));
     SetWindowPos(g_foot, nullptr, pad, rows * g_high + 2 * pad, 2 * (width / 2 - pad), foot, SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(g_wnd, nullptr, r.left, top, width, rows * g_high + rest, SWP_NOZORDER | SWP_NOACTIVATE);
-    GetClientRect(g_list, &r);
-    ListView_SetColumnWidth(g_list, 0, r.right);
     More();
 }
 static LRESULT DrawRow(const NMCUSTOMDRAW& d) {
     RECT r;
-    if (d.dwDrawStage == CDDS_PREPAINT && g_files.empty()) { // by itself it would draw where its column ends
+    if (d.dwDrawStage == CDDS_PREPAINT && g_files.empty()) {
         GetClientRect(g_list, &r);
+        r.right = ListView_GetColumnWidth(g_list, 0);
         Light(d.hdc, r, 0);
         SelectObject(d.hdc, g_font);
         DrawTextW(d.hdc, Text(IDS_EMPTY).c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);

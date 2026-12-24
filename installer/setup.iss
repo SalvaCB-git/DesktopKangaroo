@@ -8,6 +8,7 @@ AppId={#App}
 AppName={#App}
 AppVersion={#Version}
 AppPublisher=SalvaCB-git
+AppPublisherURL=https://github.com/SalvaCB-git/{#App}
 VersionInfoVersion={#Version}
 DefaultDirName={autopf}\{#App}
 PrivilegesRequired=lowest
@@ -23,7 +24,7 @@ WizardStyle=modern
 SolidCompression=yes
 OutputDir=..\dist
 OutputBaseFilename={#App}-{#Version}-setup
-; --exit closes the app and shows the icons of the desktop again.
+; --exit closes the app, with its settings, and shows the icons of the desktop again.
 CloseApplications=no
 
 [Languages]
@@ -37,13 +38,14 @@ es.StillRunning=No se ha podido cerrar DesktopKangaroo. Ciérralo desde su icono
 [Files]
 Source: ..\bin\{#App}.exe; DestDir: {app}; Flags: ignoreversion
 Source: ..\bin\{#App}.Drawer.exe; DestDir: {app}; Flags: ignoreversion
+Source: ..\bin\{#App}.Settings.exe; DestDir: {app}; Flags: ignoreversion
 Source: ..\LICENSE; DestDir: {app}; Flags: ignoreversion
 
 [Icons]
 Name: {autoprograms}\{#App}; Filename: {app}\{#App}.exe
 
 [Registry]
-; An update keeps what the user chose in the startup apps of Windows.
+; An update keeps what the user chose in the settings or in the startup apps of Windows.
 Root: HKCU; Subkey: {#Run}; ValueType: string; ValueName: {#App}; ValueData: """{app}\{#App}.exe"""; Check: FirstInstall
 Root: HKCU; Subkey: {#Run}; ValueType: none; ValueName: {#App}; Flags: dontcreatekey uninsdeletevalue
 Root: HKCU; Subkey: {#Approved}; ValueType: none; ValueName: {#App}; Flags: dontcreatekey uninsdeletevalue
