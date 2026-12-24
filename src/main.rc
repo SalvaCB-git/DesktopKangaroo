@@ -4,6 +4,9 @@
 #include "version.rc"
 
 1 RT_MANIFEST "app.manifest"
+IDI_APP ICON "app.ico"
+IDI_TRAY ICON "tray-white.ico"
+IDI_TRAY+1 ICON "tray-black.ico"
 
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 STRINGTABLE

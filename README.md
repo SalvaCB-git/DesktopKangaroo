@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" width="160" alt="DesktopKangaroo"></p>
+
 # DesktopKangaroo
 
 *[Leer en español](README.es.md)*

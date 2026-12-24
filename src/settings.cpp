@@ -290,7 +290,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_back = CreateSolidBrush(kDarkBack);
     WNDCLASSW wc = {};
     wc.lpfnWndProc = DefDlgProcW; wc.cbWndExtra = DLGWINDOWEXTRA; wc.hInstance = inst;
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);          // shortcut: a stock icon, until there is one of our own
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_APP));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = kSettingsClass;
     RegisterClassW(&wc);

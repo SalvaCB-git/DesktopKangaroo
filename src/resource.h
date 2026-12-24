@@ -1,4 +1,6 @@
 #pragma once
+#define IDI_APP       1
+#define IDI_TRAY      2                   // + 1 over a light taskbar: the black one
 #define IDS_EXIT      1
 #define IDS_FAILED    2
 #define IDS_PIN       3                   // of the drawer, and the numbers of its buttons

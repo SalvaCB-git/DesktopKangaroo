@@ -19,6 +19,7 @@ MinVersion=10.0.26100
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 LicenseFile=..\LICENSE
+SetupIconFile=..\src\app.ico
 UninstallDisplayIcon={app}\{#App}.exe
 WizardStyle=modern
 SolidCompression=yes

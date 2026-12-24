@@ -8,6 +8,7 @@
 #define SETTINGS_CLASS "DesktopKangaroo.Settings"
 #endif
 1 RT_MANIFEST "settings.manifest"
+IDI_APP ICON "app.ico"
 
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 #define T_GENERAL     "General"

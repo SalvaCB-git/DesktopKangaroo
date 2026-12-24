@@ -172,14 +172,17 @@ static void MakeStrips() {
 }
 
 // ---------------------------------------------------------------- Notification icon
-static void TrayIcon(DWORD op) {
+static void TrayIcon(DWORD op) {          // NIM_MODIFY gives it the colour and the size that the taskbar has now
+    const bool light = RegRead(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", 0);
+    const int size = GetSystemMetricsForDpi(SM_CXSMICON, g_scale ? g_scale : 96);
     NOTIFYICONDATAW nid = {};
     nid.cbSize = sizeof nid; nid.hWnd = g_wnd; nid.uID = 1;
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
-    nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);         // shortcut: a stock icon, until there is one of our own
+    nid.hIcon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_TRAY + light), IMAGE_ICON, size, size, 0));
     lstrcpyW(nid.szTip, APP);
     Shell_NotifyIconW(op, &nid);
+    DestroyIcon(nid.hIcon);               // the taskbar keeps its own copy
 }
 static void TrayMenu() {
     wchar_t text[64];
@@ -248,9 +251,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DISPLAYCHANGE: {
         const UINT was = g_scale;
         MakeStrips();
-        if (g_scale != was) SetTimer(h, 1, 1000, nullptr);   // the drawer keeps the one that there was when it started
+        if (g_scale == was) return 0;
+        TrayIcon(NIM_MODIFY);
+        SetTimer(h, 1, 1000, nullptr);    // the drawer keeps the one that there was when it started
         return 0;
     }
+    case WM_SETTINGCHANGE:
+        if (lp && !lstrcmpW(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet")) TrayIcon(NIM_MODIFY);
+        return 0;
     case WM_TRAYICON:
         if (LOWORD(lp) == WM_LBUTTONUP) OpenSettings();
         else if (LOWORD(lp) == WM_RBUTTONUP) TrayMenu();
@@ -308,9 +316,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     // Top-level window that is never shown: an HWND_MESSAGE one would not receive TaskbarCreated.
     g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, APP, APP, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     if (!g_wnd) return 1;
-    TrayIcon(NIM_ADD);
     SendMessageW(g_wnd, WM_RELOAD, 0, 0);
     MakeStrips();
+    TrayIcon(NIM_ADD);
     Launch();
 
     int deaths = 0;
