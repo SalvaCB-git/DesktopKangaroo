@@ -64,7 +64,9 @@ static void ShowKeys(DWORD keys) {
         const UINT key = LOWORD(keys), scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
         // The arrows and their neighbours: Windows gives the scan code of those of the number pad
         const bool extended = scan & 0xFF00 || (key >= VK_PRIOR && key <= VK_DOWN) || key == VK_INSERT || key == VK_DELETE;
-        GetKeyNameTextW((scan & 0xFF) << 16 | (extended ? KF_EXTENDED << 16 : 0), name, 64);
+        const bool more = key >= VK_F13 && key <= VK_F24;    // of some keyboards, and without a name
+        if (!GetKeyNameTextW((scan & 0xFF) << 16 | (extended ? KF_EXTENDED << 16 : 0), name, 64))
+            wsprintfW(name, more ? L"F%d" : L"#%d", more ? key - VK_F1 + 1 : key);
         lstrcatW(text, name);
     } else if (!keys) LoadStringW(nullptr, IDS_PRESS, text, 160);
     SetDlgItemTextW(g_dlg, IDC_SHORTCUT, text);

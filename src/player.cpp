@@ -28,8 +28,11 @@ static int g_beside;                      // the bar of the time, for its number
 
 static int Px(int n) { return MulDiv(n, GetDpiForWindow(g_wnd), 96); }
 static std::wstring Text(UINT id) { wchar_t s[64]; return {s, static_cast<size_t>(LoadStringW(nullptr, id, s, 64))}; }
-static bool Jumps() { return !g_now->next && !g_now->previous && g_now->seek; }             // a video alone: 10 seconds back and forward
-static LONGLONG Length() { return g_now->end - g_now->start; }
+static LONGLONG Length() {                // 0: it does not say, as what is live. Some pages say then 2^32 seconds
+    const LONGLONG t = g_now->end - g_now->start;
+    return t < 1000 * 3600 * kSecond ? t : 0;
+}
+static bool Jumps() { return !g_now->next && !g_now->previous && g_now->seek && Length() > 0; }          // a video alone: 10 seconds back and forward
 static LONGLONG Position() {              // now. The programs only tell it from time to time
     LONGLONG at = g_now->position, now;
     GetSystemTimeAsFileTime(reinterpret_cast<FILETIME*>(&now));

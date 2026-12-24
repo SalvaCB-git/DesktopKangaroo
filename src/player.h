@@ -1,4 +1,4 @@
-// What is playing, in a strip under the drawer and as wide as it: the art, the title, the buttons, the time and the volume of that program.
+// What is playing, in a strip under the drawer: the art, the title, the buttons, the time and the volume of that program.
 #pragma once
 #include <windows.h>
 

@@ -226,11 +226,14 @@ static PITEMID_CHILD Child(int i) {
     return static_cast<PITEMID_CHILD>(id);
 }
 static void Execute(const std::wstring& path) {              // like the icons: the drawer closes too, unless it is pinned
+    PIDLIST_ABSOLUTE id = nullptr;        // by its name, in place of a folder Windows would open the program called the same beside it
+    SHParseDisplayName(path.c_str(), nullptr, &id, 0, nullptr);
     SHELLEXECUTEINFOW s = {};
-    s.cbSize = sizeof s; s.hwnd = GetParent(g_bar); s.lpFile = path.c_str(); s.lpDirectory = g_dir.c_str(); s.nShow = SW_SHOWNORMAL;
+    s.cbSize = sizeof s; s.fMask = id ? SEE_MASK_IDLIST : 0; s.hwnd = GetParent(g_bar); s.lpIDList = id; s.lpFile = path.c_str(); s.lpDirectory = g_dir.c_str(); s.nShow = SW_SHOWNORMAL;
     g_done = true;
     SetTimer(g_wnd, TM_CLOSE, GetDoubleClickTime(), nullptr);
     ShellExecuteExW(&s);
+    CoTaskMemFree(id);
 }
 static void Drag(PCUITEMID_CHILD id) {
     IDataObject* data = nullptr;
@@ -482,7 +485,7 @@ void Open(HWND bar, UINT button, std::wstring folder) {
     const bool keys = GetFocus() == bar;
     RECT at;
     GetWindowRect(drawer, &at);
-    g_bar = bar; g_button = button; g_dir = std::move(folder); g_rows = kStep; g_done = g_naming = g_stale = false;
+    g_bar = bar; g_button = button; g_dir = std::move(folder); g_rows = kStep; g_watch = 0; g_done = g_naming = g_stale = false;
     g_typed.clear();
     WNDCLASSW wc = {};
     wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = APP L".Downloads"; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);

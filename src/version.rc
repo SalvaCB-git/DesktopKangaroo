@@ -1,4 +1,4 @@
-// Version block of both programs. The file that includes this one says FILE_NAME and FILE_TYPE.
+// Version block of the programs. The file that includes this one says FILE_NAME and FILE_TYPE.
 #include <windows.h>
 #include "resource.h"
 #include "version.h"
