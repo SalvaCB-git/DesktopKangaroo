@@ -6,6 +6,7 @@
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <vssym32.h>
+#include <algorithm>
 
 constexpr wchar_t kRunKey[]      = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kApprovedKey[] = EXPLORER_KEY L"\\StartupApproved\\Run";
@@ -131,12 +132,57 @@ static void Chosen(DWORD keys) {
 
 // ---------------------------------------------------------------- Values -> controls
 static const struct { int id; const wchar_t* val; DWORD def; } kChecks[] = {
-    {IDC_EDGE, kEdgeVal, 1}, {IDC_ARROWS, kArrowsVal, 0}, {IDC_PLAYER, kPlayerVal, 1}, {IDC_SPOTIFY, kSpotifyVal, 1}};
+    {IDC_EDGE, kEdgeVal, 1}, {IDC_DRAG, kDragVal, 1}, {IDC_NAMES, kNamesVal, 1}, {IDC_ARROWS, kArrowsVal, 0},
+    {IDC_INSIDE, kInsideVal, 1}, {IDC_PLAYER, kPlayerVal, 1}, {IDC_SPOTIFY, kSpotifyVal, 1}};
+static const struct { int id; const wchar_t* val; DWORD def; int text, count; DWORD values[5]; } kLists[] = {
+    {IDC_ICONS, kSizeVal, 48, IDS_SIZES, 4, {36, 48, 64, 96}},
+    {IDC_GLASS, kGlassVal, FROSTED, IDS_GLASSES, 3, {FROSTED, DARK, CLEAR}},
+    {IDC_TINT, kTintVal, 0, IDS_TINTS, 5, {0, RGB(8, 28, 48), RGB(38, 16, 46), RGB(8, 40, 24), RGB(44, 24, 8)}}};      // little light: names are white
+static void AddText(int list, UINT id) {
+    wchar_t text[64];
+    LoadStringW(nullptr, id, text, 64);
+    SendDlgItemMessageW(g_dlg, list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
+}
+struct Silent { wchar_t id[300], name[300]; };               // a program that the user has hidden from the strip
+static bool SilentAt(HKEY key, DWORD i, Silent& s) {
+    DWORD n = ARRAYSIZE(s.id), cb = sizeof s.name;
+    return !RegEnumValueW(key, i, s.id, &n, nullptr, nullptr, reinterpret_cast<BYTE*>(s.name), &cb);
+}
 static void ShowAll() {
     CheckDlgButton(g_dlg, IDC_AUTOSTART, AutostartOn());
     for (const auto& c : kChecks) CheckDlgButton(g_dlg, c.id, RegRead(kAppKey, c.val, c.def) != 0);
+    for (const auto& l : kLists) {        // with Ctrl and the wheel, the drawer may have another size
+        const int i = static_cast<int>(std::find(l.values, l.values + l.count, RegRead(kAppKey, l.val, l.def)) - l.values);
+        SendDlgItemMessageW(g_dlg, l.id, CB_DELETESTRING, l.count, 0);
+        if (i == l.count) AddText(l.id, IDS_CUSTOM);
+        SendDlgItemMessageW(g_dlg, l.id, CB_SETCURSEL, i, 0);
+    }
+    HKEY key = nullptr;
+    Silent s;
+    RegOpenKeyExW(HKEY_CURRENT_USER, kSilentKey, 0, KEY_READ, &key);
+    EnableWindow(Item(IDC_SILENT), key && SilentAt(key, 0, s));
+    RegCloseKey(key);
+    EnableWindow(Item(IDC_DRAG), IsDlgButtonChecked(g_dlg, IDC_EDGE));
     EnableWindow(Item(IDC_SPOTIFY), IsDlgButtonChecked(g_dlg, IDC_PLAYER));
     if (!g_hook) ShowKeys(RegRead(kAppKey, kShortcutVal, kShortcut));
+}
+
+static void ChooseSilent() {              // the one that is chosen in the menu is shown again
+    HKEY key = nullptr;
+    Silent s;
+    RECT r;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSilentKey, 0, KEY_READ | KEY_WRITE, &key)) return;
+    const HMENU menu = CreatePopupMenu();
+    for (DWORD i = 0; SilentAt(key, i, s); i++) AppendMenuW(menu, MF_CHECKED, i + 1, s.name);
+    GetWindowRect(Item(IDC_SILENT), &r);
+    ColourMenus();
+    const DWORD chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, r.left, r.bottom, 0, g_dlg, nullptr);
+    if (chosen && SilentAt(key, chosen - 1, s)) RegDeleteValueW(key, s.id);
+    DestroyMenu(menu);
+    RegCloseKey(key);
+    if (!chosen) return;
+    Tell();
+    ShowAll();
 }
 
 // ---------------------------------------------------------------- Look
@@ -146,7 +192,7 @@ static void Fonts() {                     // the dialog manager scales the font;
     f.lfWeight = FW_SEMIBOLD;
     const HFONT old = g_bold;
     g_bold = CreateFontIndirectW(&f);
-    for (int id = IDC_HEADING; id < IDC_HEADING + 3; id++)
+    for (int id = IDC_HEADING; id < IDC_HEADING + 4; id++)
         SendDlgItemMessageW(g_dlg, id, WM_SETFONT, reinterpret_cast<WPARAM>(g_bold), TRUE);
     if (old) DeleteObject(old);
 }
@@ -162,7 +208,10 @@ static void Theme() {
     DwmSetWindowAttribute(g_dlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &title, sizeof title);
     for (HWND c = GetWindow(g_dlg, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
         if (allow) allow(c, g_dark);
-        SetWindowTheme(c, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+        COMBOBOXINFO list = {};
+        list.cbSize = sizeof list;
+        const bool combo = GetComboBoxInfo(c, &list);
+        for (const HWND part : {c, list.hwndList}) if (part) SetWindowTheme(part, !g_dark ? nullptr : combo && part == c ? L"DarkMode_CFD" : L"DarkMode_Explorer", nullptr);
     }
     RedrawWindow(g_dlg, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
 }
@@ -205,7 +254,15 @@ static void OnCommand(int id, int code) {
     else if (id == IDC_AUTOSTART) SetAutostart(IsDlgButtonChecked(g_dlg, id));
     else if (id == IDC_SHORTCUT && code == BN_CLICKED) BeginKeys();
     else if (id == IDC_SHORTCUT && code == BN_KILLFOCUS) EndKeys(0);
-    else for (const auto& c : kChecks) if (id == c.id) {
+    else if (id == IDC_SILENT) ChooseSilent();
+    else for (const auto& l : kLists) if (id == l.id && code == CBN_SELCHANGE) {
+        const int i = static_cast<int>(SendDlgItemMessageW(g_dlg, id, CB_GETCURSEL, 0, 0));
+        if (i < 0 || i >= l.count) return;
+        RegWrite(kAppKey, l.val, l.values[i]);
+        Tell();
+        ShowAll();
+    }
+    for (const auto& c : kChecks) if (id == c.id) {
         RegWrite(kAppKey, c.val, IsDlgButtonChecked(g_dlg, id));
         Tell();
         ShowAll();
@@ -228,6 +285,7 @@ static INT_PTR CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         g_dlg = h;
         Centre();
         Fonts();
+        for (const auto& l : kLists) for (int i = 0; i < l.count; i++) AddText(l.id, l.text + i);
         ShowAll();
         ShowNote(Tell() ? 0 : IDS_TAKEN);
         Theme();
@@ -248,6 +306,7 @@ static INT_PTR CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(h, DWLP_MSGRESULT, cd->dwDrawStage == CDDS_PREPAINT ? DrawCheck(cd) : CDRF_DODEFAULT);
         return TRUE;
     }
+    case WM_CTLCOLORLISTBOX:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORDLG:
     case WM_CTLCOLORBTN: {

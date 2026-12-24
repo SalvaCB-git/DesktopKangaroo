@@ -43,14 +43,20 @@ If you trust this project, choose *More info > Run anyway*. Otherwise, you can [
 
 - **Open it** with the mouse at the top edge of any monitor, where the desktop itself is in sight. Over a window the edge
   does nothing, so it never gets in the way of tabs or title bars. **Win + Shift + D** opens it anywhere, also over a window.
+  So does the edge while you are dragging a file.
 - **It closes** when the mouse leaves, with Esc, and after opening something. Never during a menu, a rename or a drag.
 - **Order**: drag the icons to sort them, without gaps, like those of the taskbar. What is new goes last.
-- **Pin** (first button): the drawer stays on the desktop, behind the windows. If you had brought it over a window with the
+- **Look inside a folder**: rest the mouse on it for a moment and what it has comes down in a list. Click to open something,
+  or to go into another folder.
+- **Quick look**: choose an image and press Space to see it big. Space or Esc closes it.
+- **Pin** (right side): the drawer stays on the desktop, behind the windows. If you had brought it over a window with the
   shortcut, it stays above everything until you press the shortcut again.
-- **Downloads** (second button): the last things that came to that folder. Click to open, drag them anywhere, or show five
-  more. Drop a file on the button to move it there.
+- **Downloads** (left side): the last things that came to that folder. Click to open, drag them anywhere, or show five more.
+  Just type to look for a name. Drop a file on the button to move it there. A blue dot tells that something new has come.
+- **Screenshots** (left side): the last ones, with what they look like.
 - **Now playing**: a strip under the drawer with the song or video of any program that tells Windows about it, such as
-  Spotify or a browser: previous, pause, next, position, and the volume of that program alone. Click the title to go to it.
+  Spotify or a browser: previous, pause, next, position, and the volume of that program alone, and shuffle and repeat if it allows them. Click the
+  title to go to it. Right-click the strip to stop showing that program.
 
 ## Settings
 
@@ -60,10 +66,15 @@ Press the gear in the drawer or the icon in the notification area. Everything ap
 |---|---|
 | Start with Windows | Opens with your session |
 | With the mouse, at the top edge of the desktop | Turn it off to use only the shortcut |
+| Also over the windows, while a file is dragged | The edge opens the drawer over any window, only during that drag |
 | Shortcut | Click it and press another combination with Win, Ctrl or Alt |
+| Icons, Glass, Colour | How big the icons are, and how the drawer looks |
+| Show the names | Off, the drawer is much smaller, and the name appears when the mouse rests on an icon |
 | Show the arrows of the shortcuts | Off by default. It only affects the drawer |
+| Show what a folder has when the pointer rests on it | The list under the folder |
 | Show what is playing, under it | The strip under the drawer |
 | In Spotify, move its own volume bar | Spotify has a volume that Windows does not know. This moves it, in steps of 10 % and with about a second of delay. Off, or if the bar cannot be found, the volume mixer of Windows is used |
+| Programs that are not shown | Those that you have hidden from the strip. Choose one to see it again |
 
 The app is in English or Spanish, following the Windows display language.
 
@@ -88,6 +99,8 @@ To remove it, use *Settings > Apps > Installed apps*. With the portable version,
 - If you rename a file from another program while many others change, its icon may go to the last place.
 - If your desktop is in a network folder that is not available when the app starts, the order may be lost.
 - Do not run it as administrator: what you open from the drawer would run as administrator too.
+- The search looks only at the names in the Downloads folder itself, not in the folders inside it.
+- Images are shown small, or with Space, only if Windows can make a thumbnail of them.
 - The strip shows only what programs tell Windows. All the tabs of a browser share one volume, and the volume appears once
   the program has made a sound.
 - If the window of Spotify has not been seen since it started, its bar may not be found until you open it once.
@@ -113,7 +126,8 @@ Pushing a `v1.2.3` tag makes GitHub Actions build both and publish a release; th
 |---|---|
 | `src/main.cpp` | The resident: the edge, the shortcut, the icon, and keeping the drawer alive |
 | `src/drawer.cpp` | The drawer: hosts Explorer's view of the desktop, keeps the order and hides the icons |
-| `src/downloads.cpp` | The list of downloads |
+| `src/downloads.cpp` | The list of the downloads, of the screenshots and of what a folder has |
+| `src/pictures.cpp` | The thumbnails and the quick look |
 | `src/player.cpp`, `src/playing.cpp` | The strip of what is playing, and what Windows tells about it |
 | `src/settings.cpp` | The settings window, a separate program so that it uses no memory once closed |
 | `src/common.h` | Names, messages and settings that they share |

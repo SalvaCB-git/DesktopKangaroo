@@ -4,6 +4,7 @@
 #include "playing.h"
 #include "resource.h"
 #include <windowsx.h>
+#include <shlwapi.h>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -16,6 +17,7 @@ constexpr int  kPad = 10, kSide = 48;     // around everything, and the art. The
 constexpr int  kKey = 36, kLine = 18;     // the buttons, and the line of the time
 constexpr int  kGap = 16, kBar = 170;     // between the three parts, and the bar of the time
 constexpr int  kLeast = 64, kMost = 140;  // of the title: the strip is as wide as it needs
+constexpr int  kInset = 24;               // it is always narrower than the drawer, by this at each side
 constexpr int  kStep = 5;                 // of the wheel, in the volume, if the program does not have a bigger one
 constexpr LONGLONG kSecond = 10000000;
 constexpr int  kDots = 100;               // the numbers of the buttons that change of program begin here
@@ -169,11 +171,6 @@ static HWND MakeBar(int name, int page) {
     SetWindowSubclass(h, BarProc, 1, 0);
     return h;
 }
-static void Name(HWND bar, int id, std::wstring text) {      // what its tip and the screen readers say
-    TBBUTTONINFOW b = {};
-    b.cbSize = sizeof b; b.dwMask = TBIF_TEXT; b.pszText = &text[0];
-    SendMessageW(bar, TB_SETBUTTONINFOW, id, reinterpret_cast<LPARAM>(&b));
-}
 static void Glyph(HDC dc, HFONT font, const wchar_t* glyph, RECT r) {
     SelectObject(dc, font);
     DrawTextW(dc, glyph, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
@@ -182,11 +179,13 @@ static LRESULT DrawPart(const NMCUSTOMDRAW& d) {
     if (d.dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_NOTIFYITEMDRAW;
     const HWND bar = d.hdr.hwndFrom;
     RECT r = d.rc;
-    const bool dots = bar == g_dots;
-    Light(d.hdc, r, d.uItemState & CDIS_HOT && !dots ? LISS_HOT : 0);
+    const bool dots = bar == g_dots, mode = d.dwItemSpec == IDS_SHUFFLE || d.dwItemSpec == IDS_REPEAT;
+    Light(d.hdc, r, d.uItemState & CDIS_CHECKED ? LISS_SELECTED : d.uItemState & CDIS_HOT && !dots ? LISS_HOT : 0);
+    if (mode && !(d.uItemState & CDIS_CHECKED) && !HighContrast()) SetTextColor(d.hdc, SoftColour());
     if (d.uItemState & CDIS_DISABLED || !IsWindowEnabled(bar)) SetTextColor(d.hdc, FaintColour());
     if (dots) Glyph(d.hdc, g_small, d.dwItemSpec == static_cast<DWORD_PTR>(kDots + g_now->at) || d.uItemState & CDIS_HOT ? L"\uEA3B" : L"\uEA3A", r);
     else if (bar == g_mute) Glyph(d.hdc, g_glyphs, g_now->mute || (g_now->sound && !g_now->volume) ? L"\uE74F" : g_now->volume < 34 ? L"\uE993" : g_now->volume < 67 ? L"\uE994" : L"\uE995", r);
+    else if (mode) Glyph(d.hdc, g_glyphs, d.dwItemSpec == IDS_SHUFFLE ? L"\uE8B1" : g_now->repeat == ONE ? L"\uE8ED" : L"\uE8EE", r);
     else if (bar == g_keys) Glyph(d.hdc, g_glyphs, d.dwItemSpec == IDS_PLAY ? g_now->playing ? L"\uE769" : L"\uE768" :
                                   d.dwItemSpec == IDS_NEXT ? Jumps() ? L"\uEB9D" : L"\uE893" : Jumps() ? L"\uEB9E" : L"\uE892", r);
     else {                                // the art, the title and the artist
@@ -239,12 +238,13 @@ static int Wide(HFONT font, const std::wstring& text) {
 // middle too: they do not move from under the pointer when the song changes
 static void Place() {
     const LONG gap = g_place.top - [] { MONITORINFO mi = {}; mi.cbSize = sizeof mi; GetMonitorInfoW(MonitorFromRect(&g_place, MONITOR_DEFAULTTONEAREST), &mi); return mi.rcMonitor.top; }();
-    const int pad = Px(kPad), side = Px(kSide), height = side + 2 * pad, room = g_place.right - g_place.left - 2 * (pad + Px(kGap)), art = side + Px(10);
+    const int pad = Px(kPad), side = Px(kSide), height = side + 2 * pad, room = g_place.right - g_place.left - 2 * (pad + Px(kGap) + Px(kInset)), art = side + Px(10);
     const bool line = Length() > 0, several = g_now->count > 1;
+    const int keys = g_now->shuffles || g_now->repeats ? 5 : 3;
     const std::wstring& under = g_now->artist.empty() ? g_now->app : g_now->artist;
     const int text = std::max(Wide(g_bold, g_now->title.empty() ? under : g_now->title), Wide(g_font, under)) + Px(1);
     g_beside = Wide(g_font, Clock(Length())) + Px(8);
-    int middle = line ? Px(kBar) + 2 * g_beside : 3 * Px(kKey);
+    int middle = line ? Px(kBar) + 2 * g_beside : keys * Px(kKey);
     const int wing = std::clamp(art + text, art + Px(kLeast), std::max(art + Px(kLeast), std::min(art + Px(kMost), (room - middle) / 2)));
     middle = std::min(middle, room - 2 * wing);
     const int width = middle + 2 * (wing + Px(kGap) + pad), left = (width - middle) / 2;
@@ -256,7 +256,8 @@ static void Place() {
     size(g_title, wing + Px(8), side + Px(8));
     put(g_title, pad - Px(4), pad - Px(4), wing + Px(8), side + Px(8));
     size(g_keys, key, high);
-    put(g_keys, (width - 3 * key) / 2, top, 3 * key, high);
+    for (const int id : {IDS_SHUFFLE, IDS_REPEAT}) SendMessageW(g_keys, TB_HIDEBUTTON, id, keys == 3);
+    put(g_keys, (width - keys * key) / 2, top, keys * key, high);
     put(g_time, left, pad + high, middle, side - high, line);
     // The volume, at the right. If there are dots, over them
     const int icon = Px(28), bar = wing - icon, dot = Px(16), up = several ? pad : (height - high) / 2;
@@ -272,6 +273,13 @@ void Follow() {
     if (!g_wnd || !GetWindowRect(GetWindow(g_wnd, GW_OWNER), &r) || EqualRect(&r, &g_place)) return;
     g_place = r;
     if (g_now) Place();
+}
+static void ShowModes() {
+    Name(g_keys, IDS_REPEAT, Text(g_now->repeat == ONE ? IDS_REPEATONE : IDS_REPEAT));
+    SendMessageW(g_keys, TB_ENABLEBUTTON, IDS_SHUFFLE, g_now->shuffles);
+    SendMessageW(g_keys, TB_ENABLEBUTTON, IDS_REPEAT, g_now->repeats);
+    SendMessageW(g_keys, TB_CHECKBUTTON, IDS_SHUFFLE, g_now->shuffled);
+    SendMessageW(g_keys, TB_CHECKBUTTON, IDS_REPEAT, g_now->repeat != NOTHING);
 }
 static void Show(std::unique_ptr<Now> now) {
     if (now->same && g_now) {
@@ -293,6 +301,7 @@ static void Show(std::unique_ptr<Now> now) {
     SendMessageW(g_keys, TB_ENABLEBUTTON, IDS_PREVIOUS, jumps || g_now->previous);
     SendMessageW(g_keys, TB_ENABLEBUTTON, IDS_PLAY, g_now->able);
     SendMessageW(g_keys, TB_ENABLEBUTTON, IDS_NEXT, jumps || g_now->next);
+    ShowModes();
     for (int i = had; i > g_now->count; i--) SendMessageW(g_dots, TB_DELETEBUTTON, i - 1, 0);
     for (int i = had; i < g_now->count; i++) {
         AddButton(g_dots, IDS_OTHER, TBSTATE_ENABLED, BTNS_BUTTON);
@@ -354,6 +363,23 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (by) SetVolume(g_now->volume + by);
         return 0;
     }
+    case WM_CONTEXTMENU: {                // not to see that program here any more. The settings bring it back
+        wchar_t text[300];
+        const std::wstring program = g_now->id, name = g_now->app;           // another may come while the menu is open
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (lp == -1) { RECT r; GetWindowRect(g_title, &r); p = {r.left, r.bottom}; }             // with the keys
+        const HMENU menu = CreatePopupMenu();
+        wnsprintfW(text, ARRAYSIZE(text), Text(IDS_HIDE).c_str(), name.c_str());
+        AppendMenuW(menu, 0, 1, text);
+        ColourMenus();
+        SetForegroundWindow(GetWindow(h, GW_OWNER));
+        if (TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr)) {
+            RegSetKeyValueW(HKEY_CURRENT_USER, kSilentKey, program.c_str(), REG_SZ, name.c_str(), static_cast<DWORD>((name.size() + 1) * sizeof(wchar_t)));
+            Do(PICK, -1);
+        }
+        DestroyMenu(menu);
+        return 0;
+    }
     case WM_COMMAND: {
         const int id = LOWORD(wp);
         if (id >= kDots) Do(PICK, id - kDots);
@@ -364,6 +390,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             Name(g_mute, IDS_MUTE, Text(g_now->mute ? IDS_UNMUTE : IDS_MUTE));
             InvalidateRect(g_mute, nullptr, FALSE);
             InvalidateRect(g_volume, nullptr, FALSE);
+        } else if (id == IDS_SHUFFLE || id == IDS_REPEAT) {   // seen at once, and not when the program answers
+            if (id == IDS_SHUFFLE) Do(SHUFFLE, g_now->shuffled = !g_now->shuffled);
+            else Do(REPEAT, g_now->repeat = g_now->repeat == NOTHING ? ALL : g_now->repeat == ALL ? ONE : NOTHING);
+            ShowModes();
         } else if (id == IDS_PLAYING) {   // the drawer closes as when something is opened
             Do(SHOW);
             PostMessageW(GetWindow(h, GW_OWNER), WM_CLOSE, 0, 0);
@@ -399,11 +429,10 @@ void Open(HWND drawer) {
     m.lfMessageFont.lfWeight = FW_SEMIBOLD;
     g_bold = CreateFontIndirectW(&m.lfMessageFont);
     for (const auto& [font, size] : {std::pair(&g_glyphs, 16), std::pair(&g_small, 8)})
-        *font = CreateFontW(-Px(size), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                            ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe Fluent Icons");
+        *font = GlyphFont(Px(size));
     for (HWND* bar : {&g_title, &g_keys, &g_mute, &g_dots}) *bar = MakeToolbar(g_wnd, TBSTYLE_TOOLTIPS);
     AddButton(g_title, IDS_PLAYING, TBSTATE_ENABLED, BTNS_BUTTON);
-    for (const int id : {IDS_PREVIOUS, IDS_PLAY, IDS_NEXT}) AddButton(g_keys, id, TBSTATE_ENABLED, BTNS_BUTTON);
+    for (const int id : {IDS_SHUFFLE, IDS_PREVIOUS, IDS_PLAY, IDS_NEXT, IDS_REPEAT}) AddButton(g_keys, id, TBSTATE_ENABLED, BTNS_BUTTON);
     AddButton(g_mute, IDS_MUTE, TBSTATE_ENABLED, BTNS_BUTTON);
     g_time = MakeBar(IDS_TIME, 30);
     g_volume = MakeBar(IDS_VOLUME, 20);

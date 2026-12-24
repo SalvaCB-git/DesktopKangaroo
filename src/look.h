@@ -5,18 +5,25 @@
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <vsstyle.h>
+#include <string>
 
 // Of dwmapi.h, which is older here
 enum : DWORD { kDarkFrame = 20, kCorners = 33, kBackdropType = 38 };
-enum { kRound = 2 /*DWMWCP_ROUND*/, kNoBackdrop = 1 /*DWMSBT_NONE*/, kAcrylic = 3 /*DWMSBT_TRANSIENTWINDOW*/ };
+enum { kRound = 2 /*DWMWCP_ROUND*/, kNoBackdrop = 1 /*DWMSBT_NONE*/, kMica = 2 /*DWMSBT_MAINWINDOW*/, kAcrylic = 3 /*DWMSBT_TRANSIENTWINDOW*/ };
 
-// Black is glass: what GDI paints has no opacity
-inline COLORREF BackColour() { return HighContrast() ? GetSysColor(COLOR_WINDOW) : RGB(0, 0, 0); }
+// What was chosen in the settings, and the colour that it has, or 0
+inline DWORD g_glass, g_tint;
+inline void ReadLook() {
+    g_glass = RegRead(kAppKey, kGlassVal, FROSTED);
+    g_tint = RegRead(kAppKey, kTintVal, 0) & 0xFFFFFF;
+}
+// What GDI paints has no opacity: black is glass, and another colour is added to what is seen through it
+inline COLORREF BackColour() { return HighContrast() ? GetSysColor(COLOR_WINDOW) : g_tint; }
 inline COLORREF TextColour() { return HighContrast() ? GetSysColor(COLOR_WINDOWTEXT) : RGB(255, 255, 255); }
 inline void Glass(HWND h) {
     const bool glass = !HighContrast();
     const MARGINS frame = {glass ? -1 : 0, 0, 0, 0};
-    const int backdrop = glass ? kAcrylic : kNoBackdrop, corners = kRound;
+    const int backdrop = !glass || g_glass == CLEAR ? kNoBackdrop : g_glass == DARK ? kMica : kAcrylic, corners = kRound;
     const BOOL dark = TRUE;
     DwmExtendFrameIntoClientArea(h, &frame);
     DwmSetWindowAttribute(h, kBackdropType, &backdrop, sizeof backdrop);
@@ -61,4 +68,13 @@ inline void AddButton(HWND bar, int id, BYTE state, BYTE style) {             //
     LoadStringW(nullptr, id, text, 64);
     const TBBUTTON button = {I_IMAGENONE, id, state, style, {}, 0, reinterpret_cast<INT_PTR>(text)};
     SendMessageW(bar, TB_ADDBUTTONSW, 1, reinterpret_cast<LPARAM>(&button));
+}
+inline void Name(HWND bar, int id, std::wstring text) {      // what its tip and the screen readers say
+    TBBUTTONINFOW b = {};
+    b.cbSize = sizeof b; b.dwMask = TBIF_TEXT; b.pszText = &text[0];
+    SendMessageW(bar, TB_SETBUTTONINFOW, id, reinterpret_cast<LPARAM>(&b));
+}
+inline HFONT GlyphFont(int size) {
+    return CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe Fluent Icons");
 }

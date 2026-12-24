@@ -2,6 +2,7 @@
 // each one allows, and it also keeps a volume for each program. All of it is asked in a thread that lives while the strip is seen.
 #include "playing.h"
 #include "common.h"
+#include "pictures.h"
 #include <appmodel.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
@@ -14,10 +15,8 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <uiautomationclient.h>
-#include <wincodec.h>
 #include <winstring.h>
 #include <algorithm>
-#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -33,7 +32,7 @@ template <class T> struct IList : IInspectable {             // IVectorView
     STDMETHOD(GetAt)(unsigned, T*) = 0;
     STDMETHOD(get_Size)(unsigned*) = 0;
 };
-struct IRate : IInspectable { STDMETHOD(get_Value)(double*) = 0; };      // IReference
+template <class T> struct IValue : IInspectable { STDMETHOD(get_Value)(T*) = 0; };             // IReference
 struct IArt : IInspectable { STDMETHOD(OpenReadAsync)(IAsync<IInspectable*>**) = 0; };         // IRandomAccessStreamReference
 struct IProperties : IInspectable {
     STDMETHOD(get_Title)(HSTRING*) = 0;
@@ -48,14 +47,19 @@ struct IControls : IInspectable {
     UNUSED(2) UNUSED(3) UNUSED(4) UNUSED(5)
     STDMETHOD(get_Next)(boolean*) = 0;
     STDMETHOD(get_Previous)(boolean*) = 0;
-    UNUSED(8) UNUSED(9) UNUSED(10) UNUSED(11) UNUSED(12) UNUSED(13)
+    UNUSED(8) UNUSED(9) UNUSED(10)
+    STDMETHOD(get_Shuffle)(boolean*) = 0;
+    STDMETHOD(get_Repeat)(boolean*) = 0;
+    UNUSED(13)
     STDMETHOD(get_Position)(boolean*) = 0;
 };
 struct IInfo : IInspectable {
     STDMETHOD(get_Controls)(IControls**) = 0;
     STDMETHOD(get_Status)(int*) = 0;
-    UNUSED(2) UNUSED(3)
-    STDMETHOD(get_Rate)(IRate**) = 0;
+    UNUSED(2)
+    STDMETHOD(get_Repeat)(IValue<int>**) = 0;
+    STDMETHOD(get_Rate)(IValue<double>**) = 0;
+    STDMETHOD(get_Shuffled)(IValue<boolean>**) = 0;
 };
 struct ITimeline : IInspectable {
     STDMETHOD(get_Start)(LONGLONG*) = 0;
@@ -74,7 +78,10 @@ struct ISession : IInspectable {
     UNUSED(6) UNUSED(7) UNUSED(8) UNUSED(9)
     STDMETHOD(Next)(IAsync<boolean>**) = 0;
     STDMETHOD(Previous)(IAsync<boolean>**) = 0;
-    UNUSED(12) UNUSED(13) UNUSED(14) UNUSED(15) UNUSED(16) UNUSED(17)
+    UNUSED(12) UNUSED(13) UNUSED(14)
+    STDMETHOD(Repeat)(int, IAsync<boolean>**) = 0;
+    UNUSED(16)
+    STDMETHOD(Shuffle)(boolean, IAsync<boolean>**) = 0;
     STDMETHOD(Seek)(LONGLONG, IAsync<boolean>**) = 0;
     STDMETHOD(add_Timeline)(IUnknown*, Event*) = 0;
     STDMETHOD(remove_Timeline)(Event) = 0;
@@ -290,39 +297,15 @@ struct Own {
 };
 
 // ---------------------------------------------------------------- What is told
-static HBITMAP Picture(IInspectable* data, SIZE most) {      // as high as it is asked, not wider than that, and with round corners
+static HBITMAP Picture(IInspectable* data, SIZE most) {
     Ptr<IStream> stream;
     Ptr<IWICImagingFactory> wic;
     Ptr<IWICBitmapDecoder> file;
     Ptr<IWICBitmapFrameDecode> frame;
-    Ptr<IWICBitmapScaler> scaled;
-    Ptr<IWICFormatConverter> pixels;
-    UINT w = 0, h = 0;
     if (!data || FAILED(CreateStreamOverRandomAccessStream(data, IID_PPV_ARGS(&stream))) ||
         FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
-        FAILED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &file)) || FAILED(file->GetFrame(0, &frame)) ||
-        FAILED(frame->GetSize(&w, &h)) || !w || !h) return nullptr;
-    const int high = most.cy, whole = std::max(1, MulDiv(w, high, h)), wide = std::min<int>(whole, most.cx);
-    BITMAPINFO info = {};
-    info.bmiHeader.biSize = sizeof info.bmiHeader;
-    info.bmiHeader.biWidth = wide; info.bmiHeader.biHeight = -high; info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32;
-    DWORD* bits = nullptr;
-    const HBITMAP picture = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
-    const WICRect middle = {(whole - wide) / 2, 0, wide, high};
-    if (!picture || FAILED(wic->CreateBitmapScaler(&scaled)) || FAILED(scaled->Initialize(frame, whole, high, WICBitmapInterpolationModeFant)) ||
-        FAILED(wic->CreateFormatConverter(&pixels)) ||
-        FAILED(pixels->Initialize(scaled, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
-        FAILED(pixels->CopyPixels(&middle, wide * 4, wide * high * 4, reinterpret_cast<BYTE*>(bits)))) {
-        DeleteObject(picture);
-        return nullptr;
-    }
-    const float r = std::min(high / 10.f, wide / 2.f);
-    for (int y = 0; y < high; y++) for (int x = 0; x < wide; x++) {
-        const float dx = std::max(0.f, r - std::min(x + .5f, wide - x - .5f)), dy = std::max(0.f, r - std::min(y + .5f, high - y - .5f));
-        const float in = std::clamp(r + .5f - std::sqrt(dx * dx + dy * dy), 0.f, 1.f);
-        if (in < 1) for (int c = 0; c < 4; c++) { BYTE& b = reinterpret_cast<BYTE*>(&bits[y * wide + x])[c]; b = static_cast<BYTE>(b * in); }
-    }
-    return picture;
+        FAILED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &file)) || FAILED(file->GetFrame(0, &frame))) return nullptr;
+    return Pictures::Fit(wic, frame, most);
 }
 // The window of a program: that with the title in its own, as the browsers do, or the first one
 static HWND WindowOf(const Program& program, const std::wstring& title) {
@@ -414,11 +397,14 @@ struct Listener {                         // the work of the thread
         if (SUCCEEDED(s->GetInfo(&info)) && info) info->get_Status(&status);
         return status;
     }
+    static bool Silent(ISession* s) {     // the user does not want to see that program here
+        return !RegGetValueW(HKEY_CURRENT_USER, kSilentKey, Id(s).c_str(), RRF_RT_REG_SZ, nullptr, nullptr, nullptr);
+    }
     bool Choose(LONGLONG pick) {          // what is seen stays, though another begins. Else, the one that plays. Is it another?
         live.clear();
         for (Session& s : all) {
             const int status = Status(s.p);
-            s.live = status == PLAYING || status == PAUSED || (s.live && status == CHANGING);
+            s.live = (status == PLAYING || status == PAUSED || (s.live && status == CHANGING)) && !Silent(s.p);
             if (s.live) live.push_back(s.p);
         }
         ISession* best = nullptr;
@@ -445,8 +431,10 @@ struct Listener {                         // the work of the thread
             Ptr<ITimeline> line;
             Ptr<IInfo> info;
             Ptr<IControls> can;
-            Ptr<IRate> rate;
-            boolean able = FALSE, next = FALSE, previous = FALSE, seek = FALSE;
+            Ptr<IValue<double>> rate;
+            Ptr<IValue<int>> repeat;
+            Ptr<IValue<boolean>> shuffled;
+            boolean able = FALSE, next = FALSE, previous = FALSE, seek = FALSE, shuffles = FALSE, repeats = FALSE, on = FALSE;
             int status = 0;
             if (SUCCEEDED(shown->GetTimeline(&line)) && line) {
                 line->get_Start(&now->start);
@@ -457,15 +445,21 @@ struct Listener {                         // the work of the thread
             if (SUCCEEDED(shown->GetInfo(&info)) && info) {
                 info->get_Status(&status);
                 if (SUCCEEDED(info->get_Rate(&rate)) && rate) rate->get_Value(&now->rate);
+                if (SUCCEEDED(info->get_Repeat(&repeat)) && repeat) repeat->get_Value(&now->repeat);
+                if (SUCCEEDED(info->get_Shuffled(&shuffled)) && shuffled) shuffled->get_Value(&on);
                 if (SUCCEEDED(info->get_Controls(&can)) && can) {
                     status == PLAYING ? can->get_Pause(&able) : can->get_Play(&able);
                     can->get_Next(&next);
                     can->get_Previous(&previous);
                     can->get_Position(&seek);
+                    can->get_Shuffle(&shuffles);
+                    can->get_Repeat(&repeats);
                 }
             }
             now->playing = status == PLAYING;
             now->able = able; now->next = next; now->previous = previous; now->seek = seek;
+            now->shuffles = shuffles; now->shuffled = on; now->repeats = repeats;
+            now->id = program->id;
             now->app = program->name;
             now->same = !(changed & TEXT);
             if (!now->same) {
@@ -524,6 +518,8 @@ struct Listener {                         // the work of the thread
                 ShellExecuteExW(&s);
             }
             break;
+        case SHUFFLE: shown->Shuffle(value != 0, &asked); break;
+        case REPEAT: shown->Repeat(static_cast<int>(value), &asked); break;
         case PICK: break;
         }
     }

@@ -19,6 +19,7 @@ static int    g_stripCount;
 static UINT   g_scale;                    // of the primary monitor
 static bool   g_touched;                  // the pointer is on a strip
 static bool   g_edge;                     // it opens there
+static bool   g_dragging;                 // from a program to another: see OnCapture()
 static HANDLE g_process;                  // the drawer
 static HWND   g_drawer;                   // its window, once it can be opened
 static WPARAM g_pinned;                   // 0, or the Opener that puts a new drawer in its place
@@ -76,7 +77,7 @@ static bool IsStrip(HWND h) {
 // nobody is using it.
 static void Settle() {
     const HWND desk = Desktop();
-    if (!desk) return;
+    if (!desk || g_dragging) return;
     const HWND pinned = g_pinned && !(GetWindowLongW(g_drawer, GWL_EXSTYLE) & WS_EX_TOPMOST) ? g_drawer : nullptr;
     int there = 0;
     HWND above = GetWindow(desk, GW_HWNDPREV);
@@ -96,6 +97,23 @@ static void FollowExplorer() {            // Win+D raises and lowers the desktop
     GetWindowThreadProcessId(Desktop(), &pid);
     hook = !pid ? nullptr : SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, nullptr, OnReorder, pid, 0,
                                             WINEVENT_OUTOFCONTEXT);
+}
+
+// While something is dragged from a program to another, the strips are over all the windows: then nobody presses what is there. OLE takes
+// the mouse with a window of its own, and Windows tells when. Else nothing is done, but for a glance at each press of a button
+static void CALLBACK OnCapture(HWINEVENTHOOK, DWORD event, HWND h, LONG, LONG, DWORD, DWORD) {
+    wchar_t name[20] = L"";
+    const bool dragging = event == EVENT_SYSTEM_CAPTURESTART && GetClassNameW(h, name, ARRAYSIZE(name)) && !lstrcmpW(name, L"CLIPBRDWNDCLASS");
+    if (dragging == g_dragging) return;
+    g_dragging = dragging;
+    for (int i = 0; i < g_stripCount; i++) SetWindowPos(g_strips[i], g_dragging ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, kOrderOnly);
+    Settle();
+}
+static void WatchDrags(bool watch) {
+    static HWINEVENTHOOK hook;
+    if (watch == !!hook) return;
+    if (hook) UnhookWinEvent(hook);
+    hook = !watch ? nullptr : SetWinEventHook(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND, nullptr, OnCapture, 0, 0, WINEVENT_OUTOFCONTEXT);
 }
 
 // Is the desktop what is seen under the pointer, and does the pointer stop there?
@@ -123,9 +141,10 @@ static struct : IDropTarget {
     }
     STDMETHODIMP_(ULONG) AddRef() override { return 1; }
     STDMETHODIMP_(ULONG) Release() override { return 1; }
-    STDMETHODIMP DragEnter(IDataObject*, DWORD, POINTL, DWORD* effect) override {
+    STDMETHODIMP DragEnter(IDataObject* data, DWORD, POINTL, DWORD* effect) override {
+        FORMATETC files = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         *effect = DROPEFFECT_NONE;
-        if (InSight()) Open(BY_DRAG);
+        if ((g_dragging && data->QueryGetData(&files) == S_OK) || InSight()) Open(BY_DRAG);
         return S_OK;
     }
     STDMETHODIMP DragOver(DWORD, POINTL, DWORD* effect) override { *effect = DROPEFFECT_NONE; return S_OK; }
@@ -221,6 +240,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         g_drawer = reinterpret_cast<HWND>(lp);
+        PostMessageW(g_drawer, WM_RELOAD, 0, 0);             // the settings may have changed while it started
         Settle();                         // now there is an Explorer that answers: at the start it may be too busy, or not be there
         FollowExplorer();
         TrayIcon(NIM_ADD);
@@ -238,6 +258,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RELOAD: {
         const DWORD keys = RegRead(kAppKey, kShortcutVal, kShortcut);
         g_edge = RegRead(kAppKey, kEdgeVal, 1);
+        WatchDrags(g_edge && RegRead(kAppKey, kDragVal, 1));
         if (g_drawer) PostMessageW(g_drawer, WM_RELOAD, 0, 0);
         UnregisterHotKey(h, 1);
         return RegisterHotKey(h, 1, HIWORD(keys) | MOD_NOREPEAT, LOWORD(keys));

@@ -26,7 +26,11 @@ constexpr wchar_t kAppKey[]    = L"Software\\" APP;
 constexpr wchar_t kSettingsClass[] = APP L".Settings";
 // What can be chosen. The shortcut is a key and, in the high word, what RegisterHotKey() calls modifiers
 constexpr wchar_t kShortcutVal[] = L"Shortcut", kEdgeVal[] = L"OpenAtEdge", kArrowsVal[] = L"ShortcutArrows",
-                  kPlayerVal[] = L"NowPlaying", kSpotifyVal[] = L"SpotifyBar";
+                  kPlayerVal[] = L"NowPlaying", kSpotifyVal[] = L"SpotifyBar", kDragVal[] = L"OpenOnDrag", kInsideVal[] = L"FolderContents",
+                  kNamesVal[] = L"Names", kSizeVal[] = L"IconSize", kGlassVal[] = L"Glass", kTintVal[] = L"GlassColour";
+constexpr wchar_t kSilentKey[] = L"Software\\" APP L"\\NotShown";                // the programs that are not in the strip: what Windows calls them, and their name
+enum { FROSTED, DARK, CLEAR };            // kGlassVal
+constexpr int kMinIcon = 33;              // the small ones of the desktop are of 32, but here those have the name beside
 constexpr DWORD kShortcut = MAKELONG('D', MOD_WIN | MOD_SHIFT);
 constexpr wchar_t kHiddenVal[] = L"IconsHidden";           // exists while it is us who hide the icons, or until the next
                                                            // sign-in if the session or the programs ended that way

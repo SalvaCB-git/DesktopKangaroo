@@ -34,6 +34,12 @@ BEGIN
     IDS_TIME      "Position"
     IDS_VOLUME    "Volume"
     IDS_OTHER     "Program %d"
+    IDS_SHOTS     "Screenshots"
+    IDS_NEWS      "Downloads: something new"
+    IDS_SHUFFLE   "Shuffle"
+    IDS_REPEAT    "Repeat"
+    IDS_REPEATONE "Repeat this one"
+    IDS_HIDE      "Don't show %s here"
 END
 LANGUAGE LANG_SPANISH, SUBLANG_SPANISH_MODERN
 STRINGTABLE
@@ -63,4 +69,10 @@ BEGIN
     IDS_TIME      "Posición"
     IDS_VOLUME    "Volumen"
     IDS_OTHER     "Programa %d"
+    IDS_SHOTS     "Capturas de pantalla"
+    IDS_NEWS      "Descargas: hay algo nuevo"
+    IDS_SHUFFLE   "Aleatorio"
+    IDS_REPEAT    "Repetir"
+    IDS_REPEATONE "Repetir esta"
+    IDS_HIDE      "No mostrar %s aquí"
 END

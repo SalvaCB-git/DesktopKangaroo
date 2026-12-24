@@ -3,6 +3,7 @@
 #include "common.h"
 #include "downloads.h"
 #include "look.h"
+#include "pictures.h"
 #include "player.h"
 #include "resource.h"
 #include <windowsx.h>
@@ -22,16 +23,16 @@ constexpr UINT kRestMs  = 20000;          // the shell goes on touching memory f
 constexpr UINT kSleepMs = 90000;          // it ends its idle threads: give it back after each
 constexpr int  kMaxMoves = 300;           // to a monitor with another scale: then another drawer takes its place. See Place()
 constexpr LONG kMaxRows = 2;              // the rest scrolls
-constexpr LONG kMinColumns = 4;           // with fewer icons there is still room to drop something and for the menu
-constexpr int  kMinIcon = 33;             // the small ones of the desktop are of 32, but here those have the name beside
-constexpr int  kButtons = 3;              // at the left
+constexpr int  kLeast = 560;              // its width: with few icons there is still room to drop something, and for the strip under it
+constexpr int  kButtons = 2;              // at each side: the lists at the left, and what is of the drawer at the right
+constexpr UINT kOverMs = 400;             // how long the pointer rests on a folder to see what it has
 
-constexpr wchar_t kOrderVal[] = L"Order", kSizeVal[] = L"IconSize";
+constexpr wchar_t kOrderVal[] = L"Order";
 constexpr wchar_t kSystemIconsKey[] = EXPLORER_KEY L"\\HideDesktopIcons\\NewStartPanel";
 constexpr wchar_t kRunOnceKey[]     = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
 
 enum : UINT_PTR { TM_START = 1, TM_RECHECK, TM_TICK, TM_REST, TM_SLEEP };
-enum : UINT { WM_LISTED = WM_APP + 100, WM_CHANGED, WM_RENAME };
+enum : UINT { WM_LISTED = WM_APP + 100, WM_CHANGED, WM_RENAME, WM_NEWS };
 
 struct CoFree { void operator()(void* p) const { CoTaskMemFree(p); } };
 using Keys = std::vector<std::wstring>;
@@ -41,7 +42,7 @@ struct Item {
     POINT at;
 };
 
-static HWND g_wnd, g_resident, g_view, g_list, g_bar;
+static HWND g_wnd, g_resident, g_view, g_list, g_bar, g_right;
 static HWND g_front;                      // who had the focus when it was opened
 static IShellFolder* g_desk;
 static IShellView*   g_shellView;
@@ -51,7 +52,7 @@ static Keys g_order;                      // as the user left it. What is gone k
 static Keys g_shown;                      // what the view has
 static Keys g_new;                        // what has come since it was last opened
 static Keys g_extra;                      // what the real desktop shows and is not in those folders, like the Recycle Bin
-static int  g_iconSize = 48;
+static int  g_iconSize;
 static RECT g_monitor;                    // where it is open, or was
 static POINT g_at;                        // the point of it where it was opened: with the pin, the monitor may go away and come back
 static POINT g_margin;                    // of the list, at the left and at the top. For the view it always begins at the corner
@@ -60,6 +61,9 @@ static HFONT g_glyphs;                    // for the buttons
 static bool g_dark;                       // the menus and the tips
 static bool g_arrows;                     // on the shortcuts, as Windows puts them
 static bool g_player;                     // the strip of what is playing
+static bool g_names = true;               // under the icons
+static bool g_inside;                     // what a folder has is seen when the pointer rests on it
+static bool g_news;                       // something has come to the downloads since their list was seen
 static bool g_themed;                     // everything has its colours
 static bool g_theming;                    // Theme() is changing the scroll bar of the list, and not its icons
 static enum { LISTING, LISTED, SETTLED } g_state;            // LISTING: the view is being filled and not everything is there
@@ -69,9 +73,9 @@ static bool g_placing;                    // ApplyOrder() is moving the icons, a
 static bool g_busy;                       // it is, or was: see Busy(). What changes meanwhile is looked at when it is over
 static bool g_open;                       // someone is using it: Tick() runs
 static int  g_pinned;                     // when nobody uses it, it does not hide: PINNED_BEHIND the windows, on the desktop, or PINNED_ABOVE
-static bool g_forced;                     // the shortcut has brought it over a window: there the pin is to leave it above
+static bool g_forced;                     // the shortcut or a drag has brought it over a window: there the pin is to leave it above
 static HWINEVENTHOOK g_fronts;            // while it is pinned above
-static bool g_dropped;                    // the list of downloads was open when its button was pressed. Now it has closed by itself
+static bool g_dropped;                    // the list of a button was open when it was pressed. Now it has closed by itself
 static bool g_over;                       // told to end
 static int g_moves;                       // from one scale to another
 static int  g_opener;                     // an Opener, until the pointer comes to the panel. Then, -1
@@ -382,6 +386,12 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         if (byView) reinterpret_cast<NMLVDISPINFOW*>(lp)->item.pszText = nullptr;          // nothing to rename
         else g_renamed.clear();
     }
+    if (code == LVN_GETINFOTIPW && (!g_names || Downloads::Loose())) {       // the name, or nothing over what the folder has
+        const NMLVGETINFOTIPW& tip = *reinterpret_cast<NMLVGETINFOTIPW*>(lp);
+        *tip.pszText = 0;
+        if (!g_names) ListView_GetItemText(g_list, tip.iItem, 0, tip.pszText, tip.cchTextMax);
+        return 0;
+    }
     const LRESULT result = later ? TRUE : DefSubclassProc(h, msg, wp, lp);
     if (code == LVN_GETDISPINFOW) {       // without the arrow of the shortcuts, the other marks, as those of OneDrive, are seen
         static const UINT arrow = INDEXTOOVERLAYMASK(SHGetIconOverlayIndexW(nullptr, IDO_SHGIOI_LINK));
@@ -423,7 +433,7 @@ static LRESULT CALLBACK ListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         GetWindowTextW(g_box, g_name, MAX_PATH);
         SendMessageW(g_box, EM_GETSEL, 0, reinterpret_cast<LPARAM>(&g_caret));
     }
-    if (msg == WM_CTLCOLOREDIT && !g_back) {                 // the box to rename
+    if (msg == WM_CTLCOLOREDIT && !HighContrast()) {         // the box to rename
         static const HBRUSH box = CreateSolidBrush(RGB(48, 48, 48));
         SetTextColor(reinterpret_cast<HDC>(wp), g_text);
         SetBkColor(reinterpret_cast<HDC>(wp), RGB(48, 48, 48));
@@ -515,7 +525,10 @@ static struct Host : IShellBrowser, IServiceProvider, ICommDlgBrowser2, IDispatc
     STDMETHODIMP GetIDsOfNames(REFIID, LPOLESTR*, UINT, LCID, DISPID*) override { return E_NOTIMPL; }
     STDMETHODIMP Invoke(DISPID id, REFIID, LCID, WORD, DISPPARAMS*, VARIANT*, EXCEPINFO*, UINT*) override {
         switch (id) {
-        case DISPID_BEGINDRAG: g_dragged = true; break;
+        case DISPID_BEGINDRAG:
+            g_dragged = true;
+            if (Downloads::Loose()) Downloads::Close();      // what is dragged may go to what is under it
+            break;
         case DISPID_ORDERCHANGED: if (!g_placing) Moved(); break;              // not told when the view goes back to its own order
         case DISPID_INITIALENUMERATIONDONE: g_state = LISTING; break;          // despite its name, it comes first
         case DISPID_FILELISTENUMDONE: g_state = LISTED; PostMessageW(g_wnd, WM_LISTED, 0, 0); break;
@@ -546,12 +559,12 @@ static void Theme() {
         SetWindowTheme(g_list, L"DarkMode_Explorer", nullptr);
         g_theming = false;
     }
-    for (const HWND tips : {ListView_GetToolTips(g_list), reinterpret_cast<HWND>(SendMessageW(g_bar, TB_GETTOOLTIPS, 0, 0))})
-        SetWindowTheme(tips, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
-    InvalidateRect(g_bar, nullptr, TRUE);
+    const auto tips = [](HWND bar) { return reinterpret_cast<HWND>(SendMessageW(bar, TB_GETTOOLTIPS, 0, 0)); };
+    for (const HWND h : {ListView_GetToolTips(g_list), tips(g_bar), tips(g_right)}) SetWindowTheme(h, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+    for (const HWND bar : {g_bar, g_right}) InvalidateRect(bar, nullptr, TRUE);
     g_themed = true;
 }
-// What is dropped on the buttons is moved to the downloads, by the shell: as when it is dropped on that folder
+// What is dropped on the button of the downloads is moved there, by the shell: as when it is dropped on that folder
 static struct : IDropTarget {
     IDropTarget* folder;                  // while something is over the buttons
     IDropTargetHelper* picture;           // of what is being dragged
@@ -561,6 +574,11 @@ static struct : IDropTarget {
     // Windows would copy what comes from another disk. Ctrl, Shift and Alt still choose, and what is not a file goes as always
     DWORD Keys(DWORD keys) const {
         return !files.empty() && can & DROPEFFECT_MOVE && !(keys & (MK_CONTROL | MK_SHIFT | MK_ALT)) ? keys | MK_SHIFT : keys;
+    }
+    static bool Over(POINTL at) {
+        POINT p = {at.x, at.y};
+        ScreenToClient(g_bar, &p);
+        return SendMessageW(g_bar, TB_HITTEST, 0, reinterpret_cast<LPARAM>(&p)) == SendMessageW(g_bar, TB_COMMANDTOINDEX, IDS_DOWNLOADS, 0);
     }
     void Lit(DWORD effect) { SendMessageW(g_bar, TB_MARKBUTTON, IDS_DOWNLOADS, effect != DROPEFFECT_NONE); }
     void End() {
@@ -598,7 +616,7 @@ static struct : IDropTarget {
             downloads->CreateViewObject(g_wnd, IID_PPV_ARGS(&folder));
             downloads->Release();
         }
-        if (!folder || FAILED(folder->DragEnter(data, Keys(keys), at, effect))) *effect = DROPEFFECT_NONE;
+        if (!folder || FAILED(folder->DragEnter(data, Keys(keys), at, effect)) || !Over(at)) *effect = DROPEFFECT_NONE;
         POINT p = {at.x, at.y};
         if (SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picture))))
             picture->DragEnter(g_bar, data, &p, *effect);
@@ -606,7 +624,7 @@ static struct : IDropTarget {
         return S_OK;
     }
     STDMETHODIMP DragOver(DWORD keys, POINTL at, DWORD* effect) override {
-        if (!folder || FAILED(folder->DragOver(Keys(keys), at, effect))) *effect = DROPEFFECT_NONE;
+        if (!folder || FAILED(folder->DragOver(Keys(keys), at, effect)) || !Over(at)) *effect = DROPEFFECT_NONE;
         POINT p = {at.x, at.y};
         if (picture) picture->DragOver(&p, *effect);
         Lit(*effect);
@@ -627,12 +645,23 @@ static struct : IDropTarget {
         return S_OK;
     }
 } g_toDownloads;
-static void MakeBar() {
+static void MakeBars() {
     g_bar = MakeToolbar(g_wnd, TBSTYLE_TOOLTIPS);
-    AddButton(g_bar, IDS_PIN, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_CHECK);
     AddButton(g_bar, IDS_DOWNLOADS, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_BUTTON);
-    AddButton(g_bar, IDS_SETTINGS, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_BUTTON);
+    AddButton(g_bar, IDS_SHOTS, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_BUTTON);
+    g_right = MakeToolbar(g_wnd, TBSTYLE_TOOLTIPS);
+    AddButton(g_right, IDS_PIN, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_CHECK);
+    AddButton(g_right, IDS_SETTINGS, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_BUTTON);
     RegisterDragDrop(g_bar, &g_toDownloads);
+}
+static bool IsBar(HWND h) { return h && (h == g_bar || h == g_right); }
+static void SetNews(bool news) {
+    if (news == g_news) return;
+    g_news = news;
+    wchar_t text[64];
+    LoadStringW(nullptr, news ? IDS_NEWS : IDS_DOWNLOADS, text, 64);
+    Name(g_bar, IDS_DOWNLOADS, text);
+    InvalidateRect(g_bar, nullptr, TRUE);
 }
 static LRESULT DrawButton(const NMCUSTOMDRAW& d) {
     if (d.dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_NOTIFYITEMDRAW;
@@ -640,16 +669,24 @@ static LRESULT DrawButton(const NMCUSTOMDRAW& d) {
     RECT r = d.rc;
     Light(d.hdc, r, on ? LISS_SELECTED : d.uItemState & CDIS_HOT ? LISS_HOT : 0);
     SelectObject(d.hdc, g_glyphs);
-    for (const wchar_t* glyph = d.dwItemSpec == IDS_DOWNLOADS ? L"\uE896" : d.dwItemSpec == IDS_SETTINGS ? L"\uE713" :
+    for (const wchar_t* glyph = d.dwItemSpec == IDS_DOWNLOADS ? L"\uE896" : d.dwItemSpec == IDS_SHOTS ? L"\uE722" : d.dwItemSpec == IDS_SETTINGS ? L"\uE713" :
                                 on ? L"\uE718\uE841" : L"\uE718"; *glyph; glyph++)                 // a pin, and what fills it
         DrawTextW(d.hdc, glyph, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+    if (d.dwItemSpec == IDS_DOWNLOADS && g_news) {           // a dot in its corner
+        const HFONT dot = GlyphFont((r.bottom - r.top) * 2 / 5);
+        const HGDIOBJ was = SelectObject(d.hdc, dot);
+        SetTextColor(d.hdc, HighContrast() ? GetSysColor(COLOR_HOTLIGHT) : RGB(76, 194, 255));
+        DrawTextW(d.hdc, L"\uEA3B", 1, &r, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+        SelectObject(d.hdc, was);
+        DeleteObject(dot);
+    }
     return CDRF_SKIPDEFAULT;
 }
 static bool MakeView() {
     IDispatch* events = nullptr;
     IConnectionPointContainer* container = nullptr;
     IConnectionPoint* point = nullptr;
-    const FOLDERSETTINGS look = {FVM_ICON, FWF_AUTOARRANGE | FWF_NOCLIENTEDGE | FWF_NOCOLUMNHEADER};
+    const FOLDERSETTINGS look = {FVM_ICON, FWF_AUTOARRANGE | FWF_NOCLIENTEDGE | FWF_NOCOLUMNHEADER | (g_names ? 0U : FWF_HIDEFILENAMES)};
     RECT r;
     DWORD cookie;
     GetClientRect(g_wnd, &r);
@@ -667,7 +704,7 @@ static bool MakeView() {
     SetWindowSubclass(g_view, ViewProc, 1, 0);
     g_folderView->SetViewModeAndIconSize(FVM_ICON, g_iconSize);
     g_shellView->UIActivate(SVUIA_ACTIVATE_NOFOCUS);
-    MakeBar();
+    MakeBars();
     Theme();
     return true;
 }
@@ -684,6 +721,17 @@ static void Tidy() {                      // the menu of the view offers more, b
     g_folderView->SetCurrentFolderFlags(FWF_AUTOARRANGE, FWF_AUTOARRANGE);
     g_folderView->SetViewModeAndIconSize(FVM_ICON, g_iconSize);
     ApplyOrder();
+}
+static void Unfold(int i) {               // what a folder has, under its icon
+    const std::wstring path = i < 0 ? L"" : Whole(KeyAt(i)) + L'\\';
+    const DWORD is = i < 0 ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(path.c_str());
+    const bool folder = is != INVALID_FILE_ATTRIBUTES && is & FILE_ATTRIBUTE_DIRECTORY;
+    if (Downloads::g_wnd && folder && Downloads::Where() == path) return;
+    Downloads::Close();
+    RECT r;
+    if (!folder || !ListView_GetItemRect(g_list, i, &r, LVIR_ICON)) return;
+    MapWindowPoints(g_list, nullptr, reinterpret_cast<POINT*>(&r), 2);
+    Downloads::Open(g_bar, 0, path, Downloads::FOLDER, r.left);
 }
 static void NewFolder() {                 // Ctrl+Shift+N
     IContextMenu* menu = nullptr;
@@ -725,7 +773,8 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
     }
     g_folderView->GetSpacing(&cell);
     g_folderView->ItemCount(SVGIO_ALLVIEW, &n);
-    const LONG screen = g_monitor.right - g_monitor.left, side = cell.x / 2, gap = cell.x / 9;
+    const LONG screen = g_monitor.right - g_monitor.left, gap = cell.x / 9;
+    const LONG side = g_names ? cell.x / 2 : MulDiv(g_iconSize, GetDpiForWindow(g_wnd), 96);                // the buttons are there
     const LONG columns = std::max(1L, (screen - 2 * side - 2 * gap) / cell.x), rows = (n + columns - 1) / columns;
     const LONG fit = std::clamp((g_monitor.bottom - g_monitor.top - 3 * gap) / cell.y, 1L, kMaxRows);       // the biggest icons
     const bool scrolls = rows > fit;
@@ -750,7 +799,8 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
     if (opening || cell.x != was.x || cell.y != was.y) above = gap + *std::max_element(heights.begin(), heights.end()) - usual;
     was = cell;
 
-    const LONG across = std::clamp<LONG>(n, 1, columns), width = std::max(across, std::min(kMinColumns, columns)) * cell.x + 2 * side;
+    const LONG across = std::clamp<LONG>(n, 1, columns);
+    const LONG width = std::max(across * cell.x + 2 * side, std::min<LONG>(MulDiv(kLeast, GetDpiForWindow(g_wnd), 96), columns * cell.x + 2 * side));
     LONG height = 2 * above + (std::clamp(rows, 1L, fit) - 1) * cell.y + usual;
     // A name may be longer now than when it opened. At the opening the icons are still in the rows that they had in the other monitor.
     if (!opening && !scrolls) height = std::max(height, above + low - first + gap);
@@ -764,17 +814,18 @@ static void Place(bool opening) {         // at the top of the monitor, as big a
     if (scrolls) SetWindowPos(g_view, nullptr, 0, top, width, height - top - gap, SWP_NOZORDER | SWP_NOACTIVATE);
     else SetWindowPos(g_view, nullptr, 0, 0, columns * cell.x + side + margin.x, g_monitor.bottom - g_monitor.top, SWP_NOZORDER | SWP_NOACTIVATE);
     if (changed) SetWindowPos(g_list, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    // The buttons, in the middle of the space at the left. Together they are not higher than an icon.
+    // The buttons, in the middle of the space at each side. Together they are not higher than an icon.
     static LONG had;
-    const LONG button = std::min(side / 2, usual / kButtons);
+    const LONG button = std::min(side / 2, usual / kButtons), bar = scrolls ? GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(g_wnd)) : 0;
     if (button != had) {
         if (g_glyphs) DeleteObject(g_glyphs);
-        g_glyphs = CreateFontW(-button * 3 / 5, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                               CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe Fluent Icons");
-        SendMessageW(g_bar, TB_SETBUTTONSIZE, 0, MAKELPARAM(button, button));
+        g_glyphs = GlyphFont(button * 3 / 5);
+        for (const HWND h : {g_bar, g_right}) SendMessageW(h, TB_SETBUTTONSIZE, 0, MAKELPARAM(button, button));
         had = button;
     }
-    SetWindowPos(g_bar, HWND_TOP, (side - button) / 2, (height - kButtons * button) / 2, button, kButtons * button, SWP_NOACTIVATE);
+    for (const HWND h : {g_bar, g_right})
+        SetWindowPos(h, HWND_TOP, h == g_bar ? (side - button) / 2 : width - side + (side - bar - button) / 2, (height - kButtons * button) / 2,
+                     button, kButtons * button, SWP_NOACTIVATE);
     SetWindowPos(g_wnd, nullptr, g_monitor.left + (screen - width) / 2, g_monitor.top + gap, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     Player::Follow();
 }
@@ -783,6 +834,7 @@ static void Paint() { RedrawWindow(g_wnd, nullptr, nullptr, RDW_INVALIDATE | RDW
 static void TellPin() { PostMessageW(g_resident, WM_PIN, g_pinned, MAKELPARAM(g_at.x, g_at.y)); }      // which puts it on the desktop
 static void Shut() {
     if (!g_open) return;
+    Pictures::Close();
     Downloads::Close();
     Player::Close();
     g_open = false;
@@ -825,7 +877,7 @@ static void CALLBACK OnFront(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWOR
 }
 static void Pin(int how) {
     g_pinned = how;
-    SendMessageW(g_bar, TB_CHECKBUTTON, IDS_PIN, how != 0);
+    SendMessageW(g_right, TB_CHECKBUTTON, IDS_PIN, how != 0);
     if (g_fronts) UnhookWinEvent(g_fronts);
     g_fronts = how != PINNED_ABOVE ? nullptr : SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnFront, 0, 0,
                                                                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -833,7 +885,8 @@ static void Pin(int how) {
     SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly);         // open like any other time
     TellPin();
 }
-static void LookAgain() {                 // for what the view has not been told
+static void LookAgain() {                 // for what the view has not been told, and for new downloads
+    Downloads::LookForNew(g_wnd, WM_NEWS);
     if (SystemIconsChosen()) Recheck();
     CompareFolders();
 }
@@ -876,7 +929,7 @@ static void Open(int how, POINT at) {
     Theme();
     // Complete and painted before it is seen
     Place(true);
-    g_forced = how == PINNED_ABOVE || (how == BY_KEYS && OverWindow());
+    g_forced = how == PINNED_ABOVE || ((how == BY_KEYS || how == BY_DRAG) && OverWindow());
     SetWindowPos(g_wnd, how == PINNED_BEHIND ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly | SWP_SHOWWINDOW);
     if (how == PINNED_BEHIND) TellPin();
     Paint();
@@ -909,23 +962,62 @@ static void Tick() {
     POINT p; GetCursorPos(&p);
     RECT r; GetWindowRect(g_wnd, &r);
     r.top = g_monitor.top;                // the gap above is not outside
-    RECT s = {};
-    if (IsWindowVisible(Player::g_wnd)) { GetWindowRect(Player::g_wnd, &s); r.bottom = s.top; }                // nor that above the strip
-    const bool inside = PtInRect(&r, p) || PtInRect(&s, p);
+    static UINT rests;
+    if (!g_inside || (Downloads::g_wnd && !Downloads::Loose()) || WindowFromPoint(p) != g_list) rests = 0;
+    else {
+        static int over;
+        LVHITTESTINFO hit = {};
+        hit.pt = p;
+        ScreenToClient(g_list, &hit.pt);
+        const int i = ListView_HitTest(g_list, &hit);
+        rests = i == over ? rests + kTickMs : 0;
+        over = i;
+        if (i >= 0 && rests == kOverMs) Unfold(i);
+    }
+    bool inside = false;
+    for (const HWND h : {Player::g_wnd, Downloads::Loose() ? Downloads::g_wnd : nullptr, Pictures::g_wnd}) {
+        RECT under;
+        if (!h || !IsWindowVisible(h) || !GetWindowRect(h, &under)) continue;
+        inside |= PtInRect(&under, p) != FALSE;
+        r.bottom = std::max(r.bottom, under.top);            // nor the gap between them
+    }
+    inside |= PtInRect(&r, p) != FALSE;
     if (inside) g_opener = -1;
     // Until the pointer comes, it waits: while it has the focus, or while the pointer is beside it, on its way from the edge
     const bool waits = g_opener == BY_KEYS ? Ours(GetForegroundWindow())
                                            : g_opener >= 0 && PtInRect(&g_monitor, p) && p.y < r.bottom;
     // Behind the windows it only counts what comes to it: see Wake(). Or that the pointer rests there, while the strip is seen
-    if (Downloads::g_wnd || (Raised() ? inside || waits : IsWindowVisible(Player::g_wnd) && Ours(WindowFromPoint(p)))) g_away = 0;
+    if ((Downloads::g_wnd && !Downloads::Loose()) || (Raised() ? inside || waits : IsWindowVisible(Player::g_wnd) && Ours(WindowFromPoint(p)))) g_away = 0;
     else if ((g_away += kTickMs) >= kAwayMs) Shut();
 }
 
+static void Prepare() {                   // cloaked: it reads the icons now, and not when it is opened
+    Place(true);
+    ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
+    Paint();
+    RestLater(1500);
+}
 static void Reload() {                    // what was chosen in the settings
     g_arrows = RegRead(kAppKey, kArrowsVal, 0);
     g_player = RegRead(kAppKey, kPlayerVal, 1);
+    g_inside = RegRead(kAppKey, kInsideVal, 1);
+    const int size = std::clamp<int>(RegRead(kAppKey, kSizeVal, g_iconSize), kMinIcon, 256);
+    const bool names = RegRead(kAppKey, kNamesVal, 1);
+    if (!g_list) g_names = names;
+    else if (names != g_names) PostMessageW(g_resident, WM_RENEW, 0, 0);          // the view does not put its icons well after that
+    ReadLook();
     Player::Close();                      // it comes back as soon as the drawer is used
-    if (g_list) InvalidateRect(g_list, nullptr, TRUE);
+    if (!g_list) return;
+    g_themed = false;
+    Theme();
+    if (size != g_iconSize) {
+        g_iconSize = size;
+        g_folderView->SetViewModeAndIconSize(FVM_ICON, size);
+        ApplyOrder();
+        if (!g_open && !g_pinned && g_state == SETTLED) Prepare();
+    }
+    InvalidateRect(g_list, nullptr, TRUE);
+    Wake();
 }
 
 // ---------------------------------------------------------------- Life cycle
@@ -948,6 +1040,7 @@ static void Start() {
     FOLDERVIEWMODE mode;
     real->GetViewModeAndIconSize(&mode, &g_iconSize);
     g_iconSize = std::clamp<int>(RegRead(kAppKey, kSizeVal, g_iconSize), kMinIcon, 256);
+    RegWrite(kAppKey, kSizeVal, g_iconSize);                 // the first time, that of the desktop. The settings show it
     LoadOrder();
     SystemIconsChosen();
     AskRealDesktop(real);
@@ -977,10 +1070,7 @@ static void Listed() {                    // at the start, after every refresh a
     ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     Wake();
     if (g_open) return;
-    Place(true);
-    ShowWindow(g_wnd, SW_SHOWNOACTIVATE); // cloaked: it reads the icons now, and not when it is opened
-    Paint();
-    RestLater(1500);
+    Prepare();
     if (ready) return;
     ready = true;
     HideIcons();
@@ -1009,7 +1099,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_COMMAND:
-        if (reinterpret_cast<HWND>(lp) != g_bar) break;
+        if (!IsBar(reinterpret_cast<HWND>(lp))) break;
         Wake();                           // a screen reader presses it without the mouse or the keys
         if (LOWORD(wp) == IDS_SETTINGS) {
             Shut();
@@ -1017,15 +1107,23 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (LOWORD(wp) == IDS_PIN) Pin(g_forced && g_pinned != PINNED_ABOVE ? PINNED_ABOVE : g_pinned ? 0 : PINNED_BEHIND);
-        else if (Downloads::g_wnd) Downloads::Close();
-        else if (!g_dropped) Downloads::Open(g_bar, IDS_DOWNLOADS, KnownFolder(FOLDERID_Downloads));
+        else {
+            const bool shots = LOWORD(wp) == IDS_SHOTS, open = g_dropped || SendMessageW(g_bar, TB_ISBUTTONCHECKED, LOWORD(wp), 0);
+            Downloads::Close();
+            if (!shots) SetNews(false);
+            if (!open) Downloads::Open(g_bar, LOWORD(wp), KnownFolder(shots ? FOLDERID_Screenshots : FOLDERID_Downloads), shots ? Downloads::SHOTS : Downloads::FILES);
+        }
         g_dropped = false;
         return 0;
     case WM_NOTIFY:
-        if (reinterpret_cast<NMHDR*>(lp)->hwndFrom != g_bar) break;
+        if (!IsBar(reinterpret_cast<NMHDR*>(lp)->hwndFrom)) break;
         if (reinterpret_cast<NMHDR*>(lp)->code == NM_CUSTOMDRAW) return DrawButton(*reinterpret_cast<NMCUSTOMDRAW*>(lp));
-        if (reinterpret_cast<NMHDR*>(lp)->code == NM_LDOWN) g_dropped = Downloads::g_wnd;
+        if (reinterpret_cast<NMHDR*>(lp)->code == NM_LDOWN)
+            g_dropped = SendMessageW(g_bar, TB_ISBUTTONCHECKED, reinterpret_cast<NMMOUSE*>(lp)->dwItemSpec, 0) > 0;
         break;
+    case WM_NEWS:
+        SetNews(wp && !Downloads::g_wnd);
+        return 0;
     case WM_RELOAD:
         Reload();
         return 0;
@@ -1102,6 +1200,19 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
+// The space bar shows the chosen image, of the icons or of the open list, and takes it away. Any other key or a press does that too
+static bool LookCloser(const MSG& m) {
+    const bool key = m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN, seen = Pictures::g_wnd;
+    if (!key && m.message != WM_LBUTTONDOWN && m.message != WM_RBUTTONDOWN) return false;
+    Pictures::Close();
+    if (seen) return key && (m.wParam == VK_SPACE || m.wParam == VK_ESCAPE);
+    if (!key || m.wParam != VK_SPACE) return false;
+    std::wstring image = Downloads::Pointed();
+    if (const int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED); image.empty() && i >= 0 && GetFocus() == g_list) image = Whole(KeyAt(i));
+    if (!Pictures::IsOne(image)) return false;
+    Pictures::Look(g_wnd, image);
+    return true;
+}
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     OleInitialize(nullptr);
     if (wcsstr(args, L"--restore")) {     // both programs died with the icons hidden, or the session ended
@@ -1156,7 +1267,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
 
     MSG m;
     while (!g_over && GetMessageW(&m, nullptr, 0, 0) > 0) {
-        if (Downloads::Mine(m) || Player::Mine(m)) continue;
+        if (LookCloser(m) || Downloads::Mine(m) || Player::Mine(m)) continue;
         if ((m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST) || (m.message >= WM_MOUSEFIRST && m.message <= WM_MOUSELAST)) {
             const bool slept = !g_open;
             Wake();
@@ -1165,15 +1276,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
         }
         if (m.message == WM_KEYDOWN && !ListView_GetEditControl(g_list)) {
             if (m.wParam == VK_TAB) {
-                if (GetFocus() != g_bar) SetFocus(g_bar);
+                if (!IsBar(GetFocus())) SetFocus(g_bar);
+                else if (GetFocus() == g_bar) SetFocus(g_right);
                 else if (!Player::Focus()) SetFocus(g_list);
                 continue;
             }
+            if (m.wParam == VK_ESCAPE && Downloads::g_wnd) { Downloads::Close(); continue; }       // that of a folder
             if (m.wParam == VK_ESCAPE) { Shut(); continue; }                       // what the view leaves to its window
             if (m.wParam == VK_F5) { g_shellView->Refresh(); continue; }
             if (m.wParam == 'N' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) { NewFolder(); continue; }
         }
-        if (g_shellView && GetFocus() != g_bar && g_shellView->TranslateAcceleratorW(&m) == S_OK) continue;
+        if (g_shellView && !IsBar(GetFocus()) && g_shellView->TranslateAcceleratorW(&m) == S_OK) continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }

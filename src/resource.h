@@ -28,17 +28,34 @@
 #define IDS_TIME      25
 #define IDS_VOLUME    26
 #define IDS_OTHER     27
+#define IDS_SHOTS     32                  // of the drawer: the last screenshots
+#define IDS_NEWS      33
+#define IDS_SHUFFLE   34                  // of the strip
+#define IDS_REPEAT    35
+#define IDS_REPEATONE 36
+#define IDS_HIDE      37
 #define IDS_SHIFT     28                  // of the window of the settings
 #define IDS_PRESS     29
 #define IDS_CANCEL    30
 #define IDS_TAKEN     31
+#define IDS_SIZES     40                  // four
+#define IDS_CUSTOM    44                  // for what is not one of them
+#define IDS_GLASSES   45                  // three
+#define IDS_TINTS     48                  // five
 #define IDD_SETTINGS  1
 #define IDC_AUTOSTART 101                 // the check boxes, together
 #define IDC_EDGE      102
-#define IDC_ARROWS    103
-#define IDC_PLAYER    104
-#define IDC_SPOTIFY   105
-#define IDC_SHORTCUT  106
-#define IDC_NOTE      107
-#define IDC_FAINT     108
-#define IDC_HEADING   110
+#define IDC_DRAG      103
+#define IDC_NAMES     104
+#define IDC_ARROWS    105
+#define IDC_INSIDE    106
+#define IDC_PLAYER    107
+#define IDC_SPOTIFY   108
+#define IDC_SHORTCUT  109
+#define IDC_NOTE      110
+#define IDC_FAINT     111
+#define IDC_SILENT    112
+#define IDC_ICONS     113                 // the lists
+#define IDC_GLASS     114
+#define IDC_TINT      115
+#define IDC_HEADING   120

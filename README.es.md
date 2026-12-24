@@ -43,16 +43,21 @@ este proyecto, pulsa *Más información > Ejecutar de todas formas*. Si no, pued
 
 - **Se abre** con el ratón en el borde superior de cualquier monitor, donde se vea el propio escritorio. Sobre una ventana el
   borde no hace nada, así que nunca estorba a las pestañas ni a las barras de título. **Win + Mayús + D** lo abre en cualquier
-  sitio, también encima de una ventana.
+  sitio, también encima de una ventana. Y el borde también, mientras arrastras un archivo.
 - **Se cierra** al sacar el ratón, con Esc y después de abrir algo. Nunca durante un menú, un cambio de nombre o un arrastre.
 - **Orden**: arrastra los iconos para ordenarlos, sin huecos, como los de la barra de tareas. Lo nuevo va al final.
-- **Fijar** (primer botón): el cajón se queda en el escritorio, detrás de las ventanas. Si lo habías sacado encima de una
+- **Mirar dentro de una carpeta**: deja el ratón un momento encima y baja una lista con lo que tiene. Un clic abre lo que
+  quieras, o entra en otra carpeta.
+- **Vista rápida**: elige una imagen y pulsa Espacio para verla en grande. Espacio o Esc la cierran.
+- **Fijar** (lado derecho): el cajón se queda en el escritorio, detrás de las ventanas. Si lo habías sacado encima de una
   ventana con el atajo, se queda por encima de todo hasta que vuelvas a pulsar el atajo.
-- **Descargas** (segundo botón): lo último que ha llegado a esa carpeta. Un clic lo abre, se puede arrastrar a cualquier
-  sitio, y hay un botón para ver cinco más. Suelta un archivo en el botón para moverlo allí.
+- **Descargas** (lado izquierdo): lo último que ha llegado a esa carpeta. Un clic lo abre, se puede arrastrar a cualquier
+  sitio, y hay un botón para ver cinco más. Escribe sin más para buscar un nombre. Suelta un archivo en el botón para moverlo
+  allí. Un punto azul avisa de que ha llegado algo nuevo.
+- **Capturas de pantalla** (lado izquierdo): las últimas, en miniatura.
 - **Lo que suena**: una franja debajo del cajón con la canción o el vídeo de cualquier programa que se lo cuente a Windows,
-  como Spotify o un navegador: anterior, pausa, siguiente, posición y el volumen solo de ese programa. Un clic en el título
-  te lleva a él.
+  como Spotify o un navegador: anterior, pausa, siguiente, posición y el volumen solo de ese programa, y aleatorio y
+  repetir si los permite. Un clic en el título te lleva a él. Con el botón derecho en la franja, ese programa deja de salir.
 
 ## Ajustes
 
@@ -62,10 +67,15 @@ Pulsa la rueda dentada del cajón o el icono del área de notificación. Todo se
 |---|---|
 | Arrancar con Windows | Se abre al iniciar sesión |
 | Con el ratón, en el borde superior del escritorio | Quítalo para usar solo el atajo |
+| También sobre las ventanas, al arrastrar un archivo | El borde abre el cajón encima de cualquier ventana, solo durante ese arrastre |
 | Atajo | Haz clic y pulsa otra combinación con Win, Ctrl o Alt |
+| Iconos, Cristal, Color | El tamaño de los iconos y el aspecto del cajón |
+| Mostrar los nombres | Sin ellos el cajón es mucho más pequeño, y el nombre sale al dejar el ratón encima de un icono |
 | Mostrar las flechas de los accesos directos | Viene desactivado. Solo afecta al cajón |
+| Mostrar lo que hay en una carpeta al parar el ratón en ella | La lista de debajo de la carpeta |
 | Mostrar debajo lo que está sonando | La franja de debajo del cajón |
 | En Spotify, mover su propia barra de volumen | Spotify tiene un volumen que Windows no conoce. Esto mueve ese, de 10 en 10 y con cerca de un segundo de retraso. Si lo quitas, o si no se encuentra la barra, se usa el mezclador de volumen de Windows |
+| Programas que no se muestran | Los que has quitado de la franja. Elige uno para volver a verlo |
 
 La aplicación sale en español o en inglés, según el idioma de Windows.
 
@@ -91,6 +101,8 @@ Windows*, sal y borra la carpeta.
 - Si cambias el nombre de un archivo desde otro programa mientras cambian muchos más, su icono puede pasar al último sitio.
 - Si tu escritorio está en una carpeta de red que no está disponible cuando arranca la aplicación, se puede perder el orden.
 - No la ejecutes como administrador: lo que abras desde el cajón también se ejecutaría como administrador.
+- La búsqueda solo mira los nombres de la propia carpeta de descargas, no los de las carpetas que tenga dentro.
+- Las imágenes se ven en miniatura, o con Espacio, solo si Windows sabe hacer su miniatura.
 - La franja solo enseña lo que los programas le cuentan a Windows. Todas las pestañas de un navegador comparten un volumen, y
   el volumen aparece cuando el programa ya ha sonado.
 - Si la ventana de Spotify no se ha visto desde que arrancó, puede que su barra no se encuentre hasta que la abras una vez.
@@ -117,7 +129,8 @@ etiqueta `v1.2.3`, GitHub Actions compila los dos y publica la versión; la etiq
 |---|---|
 | `src/main.cpp` | El residente: el borde, el atajo, el icono y mantener vivo el cajón |
 | `src/drawer.cpp` | El cajón: aloja la vista del escritorio del Explorador, guarda el orden y oculta los iconos |
-| `src/downloads.cpp` | La lista de descargas |
+| `src/downloads.cpp` | La lista de las descargas, de las capturas y de lo que tiene una carpeta |
+| `src/pictures.cpp` | Las miniaturas y la vista rápida |
 | `src/player.cpp`, `src/playing.cpp` | La franja de lo que suena, y lo que Windows cuenta de ello |
 | `src/settings.cpp` | La ventana de ajustes, un programa aparte para que no ocupe memoria al cerrarla |
 | `src/common.h` | Los nombres, mensajes y ajustes que comparten |
