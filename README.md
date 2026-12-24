@@ -15,10 +15,10 @@ It is a small native program (C++ and Win32, no dependencies) that sleeps until 
 
 | Drawer | Private memory | CPU |
 |---|---|---|
-| Closed | 2.5 MB | 0 % |
+| Closed | 3 MB | 0 % |
 | Open | 7 MB | only while something changes |
 
-<sub>Private working set of its two processes (11 MB of committed memory when closed), on Windows 11 25H2 with an i5-12600KF. It opens in less than 10 ms.</sub>
+<sub>Private working set of its two processes (committed memory when closed: 11 MB with one monitor, 25 with two of different scales), on Windows 11 25H2 with an i5-12600KF. It opens in less than 10 ms.</sub>
 
 ## Requirements
 

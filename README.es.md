@@ -15,10 +15,10 @@ Es un programa nativo pequeño (C++ y Win32, sin dependencias) que duerme hasta 
 
 | Cajón | Memoria privada | CPU |
 |---|---|---|
-| Cerrado | 2,5 MB | 0 % |
+| Cerrado | 3 MB | 0 % |
 | Abierto | 7 MB | solo mientras algo cambia |
 
-<sub>Conjunto de trabajo privado de sus dos procesos (11 MB de memoria comprometida con el cajón cerrado), en Windows 11 25H2 con un i5-12600KF. Se abre en menos de 10 ms.</sub>
+<sub>Conjunto de trabajo privado de sus dos procesos (memoria comprometida con el cajón cerrado: 11 MB con un monitor, 25 con dos de distinta escala), en Windows 11 25H2 con un i5-12600KF. Se abre en menos de 10 ms.</sub>
 
 ## Requisitos
 
