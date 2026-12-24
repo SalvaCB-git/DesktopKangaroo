@@ -1,6 +1,7 @@
 // What the programs are playing: Windows gathers it (GlobalSystemMediaTransportControls), with the art, the time and the buttons that
 // each one allows, and it also keeps a volume for each program. All of it is asked in a thread that lives while the strip is seen.
 #include "playing.h"
+#include "common.h"
 #include <appmodel.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
@@ -246,7 +247,7 @@ struct Own {
         bar.Free();
         asked = -1;
         again = false;
-        tries = program && StrStrIW(program->id.c_str(), L"Spotify") ? 5 : 0;
+        tries = program && StrStrIW(program->id.c_str(), L"Spotify") && RegRead(kAppKey, kSpotifyVal, 1) ? 5 : 0;
     }
     // shortcut: if Spotify has never been in sight since it began, it may not have a bar to show. Then the volume is that of Windows
     bool Find(const Program& program) {

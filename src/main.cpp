@@ -4,9 +4,11 @@
 #include "resource.h"
 #include <ole2.h>
 #include <shellapi.h>
+#include <initializer_list>
 
 constexpr DWORD kSteadyMs = 60000;        // a drawer that lasted this long was working
 
+constexpr wchar_t kDrawer[]     = APP L".Drawer.exe";
 constexpr wchar_t kMutex[]      = L"Local\\" APP;
 constexpr wchar_t kStripClass[] = APP L".Strip";
 enum : UINT { WM_TRAYICON = WM_APP + 100 };
@@ -16,6 +18,7 @@ static HWND   g_strips[16];               // the top row of pixels of each monit
 static int    g_stripCount;
 static UINT   g_scale;                    // of the primary monitor
 static bool   g_touched;                  // the pointer is on a strip
+static bool   g_edge;                     // it opens there
 static HANDLE g_process;                  // the drawer
 static HWND   g_drawer;                   // its window, once it can be opened
 static WPARAM g_pinned;                   // 0, or the Opener that puts a new drawer in its place
@@ -27,20 +30,6 @@ static bool   g_failed;                   // the drawer does not work: tell the 
 static UINT   g_taskbarCreated;
 
 // ---------------------------------------------------------------- Drawer
-static HANDLE Run(const wchar_t* args) {
-    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
-    const wchar_t name[] = APP L".Drawer.exe";
-    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    while (n && exe[n - 1] != L'\\') n--;
-    if (!n || n + ARRAYSIZE(name) > MAX_PATH) return nullptr;
-    lstrcpyW(exe + n, name);
-    wsprintfW(cmd, L"\"%s\"%s", exe, args);
-    STARTUPINFOW si = {}; si.cb = sizeof si;
-    PROCESS_INFORMATION pi;
-    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return nullptr;
-    CloseHandle(pi.hThread);
-    return pi.hProcess;
-}
 static void EndNext() {
     if (!g_next) return;
     TerminateProcess(g_next, 0);          // it was starting: it has nothing to finish
@@ -54,7 +43,7 @@ static void EndDrawer(BOOL showIcons) {
 }
 static void Launch() {
     if (g_process) CloseHandle(g_process);
-    g_process = Run(L"");
+    g_process = Run(kDrawer, L"");
     g_born = GetTickCount();
     if (g_process) return;
     g_failed = true;
@@ -62,7 +51,7 @@ static void Launch() {
 }
 static void Renew() {                     // the old one is used until the new one is ready: a new Explorer may take half a minute to answer
     EndNext();
-    g_next = Run(L"");
+    g_next = Run(kDrawer, L"");
 }
 static void Open(int how) {
     if (!g_drawer) { g_wanted = how; return; }
@@ -72,7 +61,7 @@ static void Open(int how) {
 }
 static void ShowIconsAgain() {            // only if the drawer could not do it
     if (Leaving() || !RegRead(kAppKey, kHiddenVal, 0)) return;
-    if (const HANDLE p = Run(L" --restore")) { WaitForSingleObject(p, 5000); CloseHandle(p); }
+    if (const HANDLE p = Run(kDrawer, L" --restore")) { WaitForSingleObject(p, 5000); CloseHandle(p); }
     else ShowIconsByMenu();               // the drawer is not there: an antivirus may have taken it away
 }
 
@@ -111,6 +100,7 @@ static void FollowExplorer() {            // Win+D raises and lowers the desktop
 
 // Is the desktop what is seen under the pointer, and does the pointer stop there?
 static bool InSight() {
+    if (!g_edge) return false;
     POINT p; GetCursorPos(&p);
     HWND h = WindowFromPoint(p);
     if (!IsStrip(h) || MonitorFromPoint({p.x, p.y - 1}, MONITOR_DEFAULTTONULL)) return false;     // on its way to a monitor above
@@ -193,14 +183,17 @@ static void TrayIcon(DWORD op) {
 }
 static void TrayMenu() {
     wchar_t text[64];
-    LoadStringW(nullptr, IDS_EXIT, text, 64);
     const HMENU m = CreatePopupMenu();
-    AppendMenuW(m, 0, IDS_EXIT, text);
+    for (const UINT id : {IDS_SETTINGS, IDS_EXIT}) {
+        LoadStringW(nullptr, id, text, 64);
+        AppendMenuW(m, 0, id, text);
+    }
     POINT p; GetCursorPos(&p);
     ColourMenus();
     SetForegroundWindow(g_wnd);
     const UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, g_wnd, nullptr);
     DestroyMenu(m);
+    if (cmd == IDS_SETTINGS) OpenSettings();
     if (cmd == IDS_EXIT) DestroyWindow(g_wnd);
 }
 
@@ -239,6 +232,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         g_pinnedAt = lp;
         Settle();
         return 0;
+    case WM_RELOAD: {
+        const DWORD keys = RegRead(kAppKey, kShortcutVal, kShortcut);
+        g_edge = RegRead(kAppKey, kEdgeVal, 1);
+        if (g_drawer) PostMessageW(g_drawer, WM_RELOAD, 0, 0);
+        UnregisterHotKey(h, 1);
+        return RegisterHotKey(h, 1, HIWORD(keys) | MOD_NOREPEAT, LOWORD(keys));
+    }
     case WM_TIMER:
         KillTimer(h, wp);
         [[fallthrough]];
@@ -252,7 +252,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TRAYICON:
-        if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_RBUTTONUP) TrayMenu();
+        if (LOWORD(lp) == WM_LBUTTONUP) OpenSettings();
+        else if (LOWORD(lp) == WM_RBUTTONUP) TrayMenu();
         return 0;
     case WM_ENDSESSION:                   // from Windows or from the drawer: whoever hears it first tells the other
         g_leaving = wp;
@@ -272,8 +273,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);    // WM_CLOSE ends up in WM_DESTROY
 }
 
-static bool CloseAndWait() {              // false if it is still running
-    const HWND w = FindWindowW(APP, nullptr);
+static bool CloseAndWait(const wchar_t* cls) {               // false if it is still running
+    const HWND w = FindWindowW(cls, nullptr);
     if (!w) return true;
     DWORD pid; GetWindowThreadProcessId(w, &pid);
     const HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
@@ -286,11 +287,14 @@ static bool CloseAndWait() {              // false if it is still running
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     if (wcsstr(args, L"--exit")) {        // used by the uninstaller
-        if (!CloseAndWait()) return 1;
+        if (!CloseAndWait(kSettingsClass) || !CloseAndWait(APP)) return 1;
         ShowIconsAgain();
         return 0;
     }
-    if (FindWindowW(APP, nullptr)) return 0;
+    if (FindWindowW(APP, nullptr)) {      // opened again by the user, who will want something. --again: by an installer
+        if (!*args) OpenSettings();
+        return 0;
+    }
     const HANDLE mutex = CreateMutexW(nullptr, FALSE, kMutex);
     if (WaitForSingleObject(mutex, 5000) == WAIT_TIMEOUT) return 1;       // the previous one may be closing
     OleInitialize(nullptr);
@@ -305,7 +309,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, APP, APP, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     if (!g_wnd) return 1;
     TrayIcon(NIM_ADD);
-    RegisterHotKey(g_wnd, 1, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 'D');
+    SendMessageW(g_wnd, WM_RELOAD, 0, 0);
     MakeStrips();
     Launch();
 

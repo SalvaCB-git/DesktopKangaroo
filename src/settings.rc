@@ -1,0 +1,54 @@
+#pragma code_page(65001)
+#define FILE_NAME "DesktopKangaroo.Settings.exe"
+#define FILE_TYPE VFT_APP
+#include "version.rc"
+#include <commctrl.h>
+
+#ifndef SETTINGS_CLASS                    // the tests use another name
+#define SETTINGS_CLASS "DesktopKangaroo.Settings"
+#endif
+1 RT_MANIFEST "settings.manifest"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+#define T_GENERAL     "General"
+#define T_AUTOSTART   "Start with &Windows"
+#define T_OPEN        "Opening the drawer"
+#define T_EDGE        "With the mouse, at the &top edge of the desktop"
+#define T_SHORTCUT    "&Shortcut"
+#define T_DRAWER      "In the drawer"
+#define T_ARROWS      "Show the &arrows of the shortcuts"
+#define T_PLAYER      "Show what is &playing, under it"
+#define T_SPOTIFY     "In Spotify, move its own &volume bar"
+#define T_SPOTIFYNOTE "It goes by 10 % and is heard about a second later. If not, the volume mixer of Windows is used, which is immediate."
+#define T_FOOTER      "Changes apply at once.   Version " VERSION
+#define T_CLOSE       "&Close"
+#include "settings.dlg"
+STRINGTABLE
+BEGIN
+    IDS_SHIFT  "Shift"
+    IDS_PRESS  "Press the keys"
+    IDS_CANCEL "Esc to cancel"
+    IDS_TAKEN  "Used by another program"
+END
+
+LANGUAGE LANG_SPANISH, SUBLANG_SPANISH_MODERN
+#define T_GENERAL     "General"
+#define T_AUTOSTART   "Arrancar con &Windows"
+#define T_OPEN        "Abrir el cajón"
+#define T_EDGE        "Con el ratón, en el &borde superior del escritorio"
+#define T_SHORTCUT    "&Atajo"
+#define T_DRAWER      "En el cajón"
+#define T_ARROWS      "Mostrar las &flechas de los accesos directos"
+#define T_PLAYER      "Mostrar debajo lo que está &sonando"
+#define T_SPOTIFY     "En Spotify, mover su propia barra de &volumen"
+#define T_SPOTIFYNOTE "Va de 10 en 10 y se oye cerca de un segundo después. Si no, se usa el mezclador de volumen de Windows, que es inmediato."
+#define T_FOOTER      "Los cambios se aplican al momento.   Versión " VERSION
+#define T_CLOSE       "&Cerrar"
+#include "settings.dlg"
+STRINGTABLE
+BEGIN
+    IDS_SHIFT  "Mayús"
+    IDS_PRESS  "Pulsa las teclas"
+    IDS_CANCEL "Esc para cancelar"
+    IDS_TAKEN  "Ya lo usa otro programa"
+END

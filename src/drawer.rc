@@ -11,7 +11,7 @@ STRINGTABLE
 BEGIN
     IDS_PIN       "Pin"
     IDS_DOWNLOADS "Downloads"
-    IDS_SPARE     "Not in use yet"
+    IDS_SETTINGS  "Settings"
     IDS_MORE      "Show 5 more"
     IDS_FOLDER    "Open folder"
     IDS_NOW       "just now"
@@ -40,7 +40,7 @@ STRINGTABLE
 BEGIN
     IDS_PIN       "Fijar"
     IDS_DOWNLOADS "Descargas"
-    IDS_SPARE     "Sin función todavía"
+    IDS_SETTINGS  "Ajustes"
     IDS_MORE      "Ver 5 más"
     IDS_FOLDER    "Abrir carpeta"
     IDS_NOW       "ahora mismo"

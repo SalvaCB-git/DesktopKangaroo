@@ -13,10 +13,11 @@ set FLAGS=-std=c++17 -Os -flto -flto-partition=one -s -static -municode -mwindow
  -Wl,--gc-sections -Wl,--dynamicbase -Wl,--high-entropy-va -Wl,--nxcompat ^
  -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DNTDDI_VERSION=0x0A000008
 
-for %%R in (main drawer) do windres -I src src\%%R.rc bin\%%R.o || exit /b 1
+for %%R in (main drawer settings) do windres -I src src\%%R.rc bin\%%R.o || exit /b 1
 g++ %FLAGS% src\main.cpp bin\main.o -o %APP%.exe -lole32 -luuid -ladvapi32 || exit /b 1
 g++ %FLAGS% src\drawer.cpp src\downloads.cpp src\player.cpp src\playing.cpp bin\drawer.o -o %APP%.Drawer.exe ^
  -lole32 -luuid -ladvapi32 -lshell32 -lshlwapi -lgdi32 -lcomctl32 -ldwmapi -luxtheme -lruntimeobject -lshcore || exit /b 1
+g++ %FLAGS% src\settings.cpp bin\settings.o -o %APP%.Settings.exe -ladvapi32 -lcomctl32 -lgdi32 -ldwmapi -luxtheme || exit /b 1
 del /q bin\*.o
 for %%F in (%APP%*) do echo %%~nxF  %%~zF bytes
 if not "%~1"=="package" exit /b 0

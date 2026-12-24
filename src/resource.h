@@ -3,7 +3,7 @@
 #define IDS_FAILED    2
 #define IDS_PIN       3                   // of the drawer, and the numbers of its buttons
 #define IDS_DOWNLOADS 4
-#define IDS_SPARE     5
+#define IDS_SETTINGS  5                   // and of the menu of the icon
 #define IDS_MORE      6                   // of the list of downloads, and the numbers of its buttons
 #define IDS_FOLDER    7
 #define IDS_NOW       8                   // when a file came
@@ -26,3 +26,17 @@
 #define IDS_TIME      25
 #define IDS_VOLUME    26
 #define IDS_OTHER     27
+#define IDS_SHIFT     28                  // of the window of the settings
+#define IDS_PRESS     29
+#define IDS_CANCEL    30
+#define IDS_TAKEN     31
+#define IDD_SETTINGS  1
+#define IDC_AUTOSTART 101                 // the check boxes, together
+#define IDC_EDGE      102
+#define IDC_ARROWS    103
+#define IDC_PLAYER    104
+#define IDC_SPOTIFY   105
+#define IDC_SHORTCUT  106
+#define IDC_NOTE      107
+#define IDC_FAINT     108
+#define IDC_HEADING   110

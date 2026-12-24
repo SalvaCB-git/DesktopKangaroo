@@ -24,7 +24,7 @@ constexpr int  kMaxMoves = 300;           // to a monitor with another scale: th
 constexpr LONG kMaxRows = 2;              // the rest scrolls
 constexpr LONG kMinColumns = 4;           // with fewer icons there is still room to drop something and for the menu
 constexpr int  kMinIcon = 33;             // the small ones of the desktop are of 32, but here those have the name beside
-constexpr int  kButtons = 3;              // at the left. For now the last one does nothing
+constexpr int  kButtons = 3;              // at the left
 
 constexpr wchar_t kOrderVal[] = L"Order", kSizeVal[] = L"IconSize";
 constexpr wchar_t kSystemIconsKey[] = EXPLORER_KEY L"\\HideDesktopIcons\\NewStartPanel";
@@ -58,6 +58,8 @@ static POINT g_margin;                    // of the list, at the left and at the
 static COLORREF g_back, g_text;
 static HFONT g_glyphs;                    // for the buttons
 static bool g_dark;                       // the menus and the tips
+static bool g_arrows;                     // on the shortcuts, as Windows puts them
+static bool g_player;                     // the strip of what is playing
 static bool g_themed;                     // everything has its colours
 static bool g_theming;                    // Theme() is changing the scroll bar of the list, and not its icons
 static enum { LISTING, LISTED, SETTLED } g_state;            // LISTING: the view is being filled and not everything is there
@@ -381,10 +383,10 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         else g_renamed.clear();
     }
     const LRESULT result = later ? TRUE : DefSubclassProc(h, msg, wp, lp);
-    if (code == LVN_GETDISPINFOW) {       // no arrow on the shortcuts. The other marks, as those of OneDrive, are seen
+    if (code == LVN_GETDISPINFOW) {       // without the arrow of the shortcuts, the other marks, as those of OneDrive, are seen
         static const UINT arrow = INDEXTOOVERLAYMASK(SHGetIconOverlayIndexW(nullptr, IDO_SHGIOI_LINK));
         LVITEMW& item = reinterpret_cast<NMLVDISPINFOW*>(lp)->item;
-        if (item.mask & LVIF_STATE && (item.state & LVIS_OVERLAYMASK) == arrow) item.state &= ~LVIS_OVERLAYMASK;
+        if (!g_arrows && item.mask & LVIF_STATE && (item.state & LVIS_OVERLAYMASK) == arrow) item.state &= ~LVIS_OVERLAYMASK;
     }
     if ((msg == WM_INITMENU || msg == WM_INITMENUPOPUP) && g_dark) {       // the shell gives its menus a light background
         static HBRUSH back;
@@ -629,7 +631,7 @@ static void MakeBar() {
     g_bar = MakeToolbar(g_wnd, TBSTYLE_TOOLTIPS);
     AddButton(g_bar, IDS_PIN, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_CHECK);
     AddButton(g_bar, IDS_DOWNLOADS, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_BUTTON);
-    AddButton(g_bar, IDS_SPARE, TBSTATE_WRAP, BTNS_BUTTON);
+    AddButton(g_bar, IDS_SETTINGS, TBSTATE_WRAP | TBSTATE_ENABLED, BTNS_BUTTON);
     RegisterDragDrop(g_bar, &g_toDownloads);
 }
 static LRESULT DrawButton(const NMCUSTOMDRAW& d) {
@@ -637,9 +639,8 @@ static LRESULT DrawButton(const NMCUSTOMDRAW& d) {
     const bool on = d.uItemState & (CDIS_CHECKED | CDIS_MARKED);             // marked: something is going to be dropped on it
     RECT r = d.rc;
     Light(d.hdc, r, on ? LISS_SELECTED : d.uItemState & CDIS_HOT ? LISS_HOT : 0);
-    if (d.uItemState & CDIS_DISABLED) SetTextColor(d.hdc, FaintColour());
     SelectObject(d.hdc, g_glyphs);
-    for (const wchar_t* glyph = d.dwItemSpec == IDS_DOWNLOADS ? L"\uE896" : d.dwItemSpec == IDS_SPARE ? L"\uEA3A" :
+    for (const wchar_t* glyph = d.dwItemSpec == IDS_DOWNLOADS ? L"\uE896" : d.dwItemSpec == IDS_SETTINGS ? L"\uE713" :
                                 on ? L"\uE718\uE841" : L"\uE718"; *glyph; glyph++)                 // a pin, and what fills it
         DrawTextW(d.hdc, glyph, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
     return CDRF_SKIPDEFAULT;
@@ -886,7 +887,7 @@ static void Open(int how, POINT at) {
     if (how == BY_MOUSE) RegisterHotKey(g_wnd, 1, MOD_NOREPEAT, VK_ESCAPE);          // it does not have the focus
     SetTimer(g_wnd, TM_TICK, kTickMs, nullptr);
     LookAgain();
-    if (how < PINNED_BEHIND) Player::Open(g_wnd);            // else nobody has come yet
+    if (g_player && how < PINNED_BEHIND) Player::Open(g_wnd);            // else nobody has come yet
 }
 static void Wake() {                      // pinned, it only works while it is used or something changes
     if (!g_pinned) return;
@@ -918,6 +919,13 @@ static void Tick() {
     // Behind the windows it only counts what comes to it: see Wake(). Or that the pointer rests there, while the strip is seen
     if (Downloads::g_wnd || (Raised() ? inside || waits : IsWindowVisible(Player::g_wnd) && Ours(WindowFromPoint(p)))) g_away = 0;
     else if ((g_away += kTickMs) >= kAwayMs) Shut();
+}
+
+static void Reload() {                    // what was chosen in the settings
+    g_arrows = RegRead(kAppKey, kArrowsVal, 0);
+    g_player = RegRead(kAppKey, kPlayerVal, 1);
+    Player::Close();                      // it comes back as soon as the drawer is used
+    if (g_list) InvalidateRect(g_list, nullptr, TRUE);
 }
 
 // ---------------------------------------------------------------- Life cycle
@@ -1003,6 +1011,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (reinterpret_cast<HWND>(lp) != g_bar) break;
         Wake();                           // a screen reader presses it without the mouse or the keys
+        if (LOWORD(wp) == IDS_SETTINGS) {
+            Shut();
+            OpenSettings();
+            return 0;
+        }
         if (LOWORD(wp) == IDS_PIN) Pin(g_forced && g_pinned != PINNED_ABOVE ? PINNED_ABOVE : g_pinned ? 0 : PINNED_BEHIND);
         else if (Downloads::g_wnd) Downloads::Close();
         else if (!g_dropped) Downloads::Open(g_bar, IDS_DOWNLOADS, KnownFolder(FOLDERID_Downloads));
@@ -1013,6 +1026,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (reinterpret_cast<NMHDR*>(lp)->code == NM_CUSTOMDRAW) return DrawButton(*reinterpret_cast<NMCUSTOMDRAW*>(lp));
         if (reinterpret_cast<NMHDR*>(lp)->code == NM_LDOWN) g_dropped = Downloads::g_wnd;
         break;
+    case WM_RELOAD:
+        Reload();
+        return 0;
     case WM_LISTED:
         Listed();
         return 0;
@@ -1104,7 +1120,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
         if (wchar_t* end = StrStrW(exe, L".Drawer.exe")) lstrcpyW(end, L".exe");
-        ShellExecuteW(nullptr, nullptr, exe, nullptr, nullptr, SW_SHOWNORMAL);
+        ShellExecuteW(nullptr, nullptr, exe, L"--again", nullptr, SW_SHOWNORMAL);
         return 0;
     }
     g_resident = FindWindowW(APP, nullptr);
@@ -1128,6 +1144,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, APP, WS_POPUP | WS_CLIPCHILDREN, 0, 0,
                             g_monitor.right, g_monitor.bottom, nullptr, nullptr, inst, nullptr);
     if (!g_wnd) return 1;
+    Reload();
     SendMessageW(g_wnd, WM_NCACTIVATE, TRUE, 0);
     HANDLE wait;
     RegisterWaitForSingleObject(&wait, resident, [](void*, BOOLEAN) { PostMessageW(g_wnd, WM_END, TRUE, 0); }, nullptr,
@@ -1144,7 +1161,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
             const bool slept = !g_open;
             Wake();
             if (slept && g_open) LookAgain();
-            if (g_open && !Player::g_wnd) Player::Open(g_wnd);
+            if (g_open && g_player && !Player::g_wnd) Player::Open(g_wnd);
         }
         if (m.message == WM_KEYDOWN && !ListView_GetEditControl(g_list)) {
             if (m.wParam == VK_TAB) {

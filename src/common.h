@@ -1,4 +1,4 @@
-// Names, messages and settings shared by the resident and the drawer.
+// Names, messages and settings shared by the resident, the drawer and the window of the settings.
 #pragma once
 #include <windows.h>
 
@@ -12,7 +12,8 @@ enum : UINT {
     WM_END,                               // resident -> drawer: end; wParam = TRUE to show the icons of the desktop again
     WM_READY,                             // drawer -> resident: it can be opened; lParam = its window
     WM_RENEW,                             // drawer -> resident: replace me
-    WM_PIN                                // drawer -> resident: wParam = 0, or how it is pinned; lParam = where it was opened
+    WM_PIN,                               // drawer -> resident: wParam = 0, or how it is pinned; lParam = where it was opened
+    WM_RELOAD                             // settings -> resident -> drawer: read them again. FALSE: the shortcut is of another program
 };
 // To put the drawer over the windows or behind them. The shell leaves hidden windows of other threads that belong to it: without
 // SWP_NOOWNERZORDER they go too, and it waits for those threads or stays where it is.
@@ -22,6 +23,11 @@ enum Opener { BY_MOUSE, BY_DRAG, BY_KEYS, PINNED_BEHIND, PINNED_ABOVE };
 
 #define EXPLORER_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
 constexpr wchar_t kAppKey[]    = L"Software\\" APP;
+constexpr wchar_t kSettingsClass[] = APP L".Settings";
+// What can be chosen. The shortcut is a key and, in the high word, what RegisterHotKey() calls modifiers
+constexpr wchar_t kShortcutVal[] = L"Shortcut", kEdgeVal[] = L"OpenAtEdge", kArrowsVal[] = L"ShortcutArrows",
+                  kPlayerVal[] = L"NowPlaying", kSpotifyVal[] = L"SpotifyBar";
+constexpr DWORD kShortcut = MAKELONG('D', MOD_WIN | MOD_SHIFT);
 constexpr wchar_t kHiddenVal[] = L"IconsHidden";           // exists while it is us who hide the icons, or until the next
                                                            // sign-in if the session or the programs ended that way
 
@@ -35,6 +41,27 @@ inline DWORD RegRead(const wchar_t* key, const wchar_t* val, DWORD def) {
 }
 inline void RegWrite(const wchar_t* key, const wchar_t* val, DWORD v) {
     RegSetKeyValueW(HKEY_CURRENT_USER, key, val, REG_DWORD, &v, sizeof v);
+}
+
+// Another of our programs, all in the same folder.
+inline HANDLE Run(const wchar_t* name, const wchar_t* args) {
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
+    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    while (n && exe[n - 1] != L'\\') n--;
+    if (!n || n + lstrlenW(name) >= MAX_PATH) return nullptr;
+    lstrcpyW(exe + n, name);
+    wsprintfW(cmd, L"\"%s\"%s", exe, args);
+    STARTUPINFOW si = {}; si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return nullptr;
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+inline void OpenSettings() {              // from a click: it may come to the front
+    const HANDLE p = Run(APP L".Settings.exe", L"");
+    if (!p) return;
+    AllowSetForegroundWindow(GetProcessId(p));
+    CloseHandle(p);
 }
 
 // "Show desktop icons" of Windows is off. Explorer writes it, some ms after the change.
