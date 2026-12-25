@@ -256,7 +256,15 @@ static LRESULT DrawRow(const NMCUSTOMDRAW& d) {
         DrawTextW(d.hdc, Text(IDS_EMPTY).c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         return CDRF_SKIPDEFAULT;
     }
-    if (d.dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_NOTIFYITEMDRAW;
+    if (d.dwDrawStage == CDDS_POSTPAINT) {                   // Windows draws the edge of its column where there are no rows
+        RECT last = {LVIR_BOUNDS, 0, 0, 0};
+        GetClientRect(g_list, &r);
+        SendMessageW(g_list, LVM_GETITEMRECT, g_files.size() - 1, reinterpret_cast<LPARAM>(&last));
+        r.top = last.bottom;
+        if (r.top < r.bottom) Fill(d.hdc, r, BackColour());
+        return CDRF_DODEFAULT;
+    }
+    if (d.dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
     const int i = static_cast<int>(d.dwItemSpec);
     r.left = LVIR_BOUNDS;
     if (i >= static_cast<int>(g_files.size()) || !SendMessageW(g_list, LVM_GETITEMRECT, i, reinterpret_cast<LPARAM>(&r))) return CDRF_SKIPDEFAULT;
@@ -699,6 +707,8 @@ void Open(HWND bar, UINT button, std::wstring folder, Kind kind, LONG x) {
     ListView_SetImageList(g_list, ImageList_Create(Px(12) + Most().cx, RowHeight(), ILC_COLOR, 1, 0), LVSIL_SMALL);      // the height of the rows, and the place of the names
     ListView_SetBkColor(g_list, BackColour());
     if (!HighContrast()) SetWindowTheme(g_list, L"DarkMode_Explorer", nullptr);
+    AlwaysTip(ListView_GetToolTips(g_list));                 // what a folder has does not take the keys
+    SetWindowPos(ListView_GetToolTips(g_list), HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly);           // else it would be under this window
     if (Dark()) SetWindowTheme(ListView_GetToolTips(g_list), L"DarkMode_Explorer", nullptr);
     SendMessageW(g_list, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), FALSE);
     LVCOLUMNW column = {};

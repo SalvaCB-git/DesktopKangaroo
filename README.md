@@ -7,7 +7,7 @@
 An empty Windows 11 desktop, with everything that was on it in a drawer: take the mouse to the top edge of the screen and
 your folders, files and shortcuts come down, like an auto-hidden taskbar does at the bottom.
 
-<p align="center"><img src="docs/demo.gif" width="800" alt="The mouse goes to the top edge and a glass drawer opens, with the icons, the last downloads and the song that is playing"></p>
+<p align="center"><img src="docs/demo.gif" width="800" alt="The mouse goes to the top edge and a glass drawer opens, with the icons, what a folder has, an image up close, the last downloads and the song that is playing"></p>
 
 **Your files are never moved, renamed or deleted.** Windows hides the icons with its own option, and the drawer is Explorer's
 own view of the desktop: opening, dragging, the right-click menu, renaming, copying and deleting work as always. Close the

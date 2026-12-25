@@ -323,8 +323,9 @@ static void ApplyOrder() {                // what is new goes last
     if (ids.empty()) return;
     POINT first = {};
     g_placing = true;
-    if (!ByHand()) g_folderView->SelectAndPositionItems(1, &ids.back(), &first, SVSI_POSITIONITEM);   // it is by hand once one moves
-    g_folderView->SelectAndPositionItems(static_cast<UINT>(ids.size()), ids.data(), places.data(), SVSI_POSITIONITEM);
+    constexpr UINT how = SVSI_POSITIONITEM | SVSI_NOSTATECHANGE;             // what is chosen stays chosen
+    if (!ByHand()) g_folderView->SelectAndPositionItems(1, &ids.back(), &first, how);        // it is by hand once one moves
+    g_folderView->SelectAndPositionItems(static_cast<UINT>(ids.size()), ids.data(), places.data(), how);
     g_placing = false;
 }
 // The view has just put something where the user left it: what was dragged inside, or what was dropped from outside and has come.
@@ -386,11 +387,14 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         if (byView) reinterpret_cast<NMLVDISPINFOW*>(lp)->item.pszText = nullptr;          // nothing to rename
         else g_renamed.clear();
     }
-    if (code == LVN_GETINFOTIPW && (!g_names || Downloads::Loose())) {       // the name, or nothing over what the folder has
+    if (code == LVN_GETINFOTIPW) {
+        const bool covers = Pictures::g_wnd || ListView_GetEditControl(g_list);                 // it would hide the new name, or the image
         const NMLVGETINFOTIPW& tip = *reinterpret_cast<NMLVGETINFOTIPW*>(lp);
-        *tip.pszText = 0;
-        if (!g_names) ListView_GetItemText(g_list, tip.iItem, 0, tip.pszText, tip.cchTextMax);
-        return 0;
+        if (!g_names || covers || Downloads::Loose()) {      // the name, or nothing over what the folder has
+            *tip.pszText = 0;
+            if (!g_names && !covers) ListView_GetItemText(g_list, tip.iItem, 0, tip.pszText, tip.cchTextMax);
+            return 0;
+        }
     }
     const LRESULT result = later ? TRUE : DefSubclassProc(h, msg, wp, lp);
     if (code == LVN_GETDISPINFOW) {       // without the arrow of the shortcuts, the other marks, as those of OneDrive, are seen
@@ -561,6 +565,7 @@ static void Theme() {
     }
     const auto tips = [](HWND bar) { return reinterpret_cast<HWND>(SendMessageW(bar, TB_GETTOOLTIPS, 0, 0)); };
     for (const HWND h : {ListView_GetToolTips(g_list), tips(g_bar), tips(g_right)}) SetWindowTheme(h, g_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+    if (!g_names) AlwaysTip(ListView_GetToolTips(g_list));                 // only the tips say them
     for (const HWND bar : {g_bar, g_right}) InvalidateRect(bar, nullptr, TRUE);
     g_themed = true;
 }
@@ -1204,6 +1209,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 static bool LookCloser(const MSG& m) {
     const bool key = m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN, seen = Pictures::g_wnd;
     if (!key && m.message != WM_LBUTTONDOWN && m.message != WM_RBUTTONDOWN) return false;
+    SendMessageW(ListView_GetToolTips(g_list), TTM_POP, 0, 0);
     Pictures::Close();
     if (seen) return key && (m.wParam == VK_SPACE || m.wParam == VK_ESCAPE);
     if (!key || m.wParam != VK_SPACE) return false;

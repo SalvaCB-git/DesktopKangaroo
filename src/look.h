@@ -49,6 +49,9 @@ inline void Light(HDC dc, const RECT& r, int state) {
 }
 inline COLORREF SoftColour() { return HighContrast() ? GetSysColor(COLOR_WINDOWTEXT) : RGB(160, 160, 160); }
 inline COLORREF FaintColour() { return HighContrast() ? GetSysColor(COLOR_GRAYTEXT) : RGB(96, 96, 96); }
+inline void AlwaysTip(HWND tips) {        // also when the window is not the active one, as when the mouse opens the drawer
+    SetWindowLongW(tips, GWL_STYLE, GetWindowLongW(tips, GWL_STYLE) | TTS_ALWAYSTIP | TTS_NOPREFIX);
+}
 // A toolbar whose buttons are painted by its parent. tips: TBSTYLE_TOOLTIPS to show their names, or 0.
 inline HWND MakeToolbar(HWND parent, DWORD tips) {
     const HWND bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, nullptr, WS_CHILD | WS_VISIBLE | CCS_NODIVIDER | CCS_NORESIZE | CCS_NOPARENTALIGN |
@@ -58,7 +61,7 @@ inline HWND MakeToolbar(HWND parent, DWORD tips) {
     SendMessageW(bar, TB_SETBITMAPSIZE, 0, 0);
     SendMessageW(bar, TB_SETPADDING, 0, 0);                  // else they would not be as small as with small icons
     if (const HWND names = reinterpret_cast<HWND>(SendMessageW(bar, TB_GETTOOLTIPS, 0, 0))) {
-        SetWindowLongW(names, GWL_STYLE, GetWindowLongW(names, GWL_STYLE) | TTS_ALWAYSTIP | TTS_NOPREFIX);       // the window may not be the active one
+        AlwaysTip(names);
         if (Dark()) SetWindowTheme(names, L"DarkMode_Explorer", nullptr);
     }
     return bar;

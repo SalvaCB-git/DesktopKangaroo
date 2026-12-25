@@ -7,7 +7,7 @@
 Un escritorio de Windows 11 vacío, con todo lo que tenía en un cajón: lleva el ratón al borde superior de la pantalla y bajan
 tus carpetas, archivos y accesos directos, igual que aparece abajo la barra de tareas cuando se oculta sola.
 
-<p align="center"><img src="docs/demo.gif" width="800" alt="El ratón va al borde superior y se abre un cajón de cristal, con los iconos, las últimas descargas y la canción que suena"></p>
+<p align="center"><img src="docs/demo.gif" width="800" alt="El ratón va al borde superior y se abre un cajón de cristal, con los iconos, lo que tiene una carpeta, una imagen en grande, las últimas descargas y la canción que suena"></p>
 
 **Tus archivos no se mueven, ni se renombran, ni se borran nunca.** Windows oculta los iconos con su propia opción, y el cajón
 es la vista del escritorio del propio Explorador: abrir, arrastrar, el menú del botón derecho, renombrar, copiar y eliminar
