@@ -132,7 +132,7 @@ static void Chosen(DWORD keys) {
 
 // ---------------------------------------------------------------- Values -> controls
 static const struct { int id; const wchar_t* val; DWORD def; } kChecks[] = {
-    {IDC_EDGE, kEdgeVal, 1}, {IDC_DRAG, kDragVal, 1}, {IDC_NAMES, kNamesVal, 1}, {IDC_ARROWS, kArrowsVal, 0},
+    {IDC_EDGE, kEdgeVal, 1}, {IDC_DRAG, kDragVal, 1}, {IDC_ALWAYS, kAlwaysVal, 0}, {IDC_NAMES, kNamesVal, 1}, {IDC_ARROWS, kArrowsVal, 0},
     {IDC_INSIDE, kInsideVal, 1}, {IDC_PLAYER, kPlayerVal, 1}, {IDC_SPOTIFY, kSpotifyVal, 1}};
 static const struct { int id; const wchar_t* val; DWORD def; int text, count; DWORD values[5]; } kLists[] = {
     {IDC_ICONS, kSizeVal, 48, IDS_SIZES, 4, {36, 48, 64, 96}},
@@ -162,7 +162,8 @@ static void ShowAll() {
     RegOpenKeyExW(HKEY_CURRENT_USER, kSilentKey, 0, KEY_READ, &key);
     EnableWindow(Item(IDC_SILENT), key && SilentAt(key, 0, s));
     RegCloseKey(key);
-    EnableWindow(Item(IDC_DRAG), IsDlgButtonChecked(g_dlg, IDC_EDGE));
+    EnableWindow(Item(IDC_DRAG), IsDlgButtonChecked(g_dlg, IDC_EDGE) && !IsDlgButtonChecked(g_dlg, IDC_ALWAYS));    // it is already in "always"
+    EnableWindow(Item(IDC_ALWAYS), IsDlgButtonChecked(g_dlg, IDC_EDGE));
     EnableWindow(Item(IDC_SPOTIFY), IsDlgButtonChecked(g_dlg, IDC_PLAYER));
     if (!g_hook) ShowKeys(RegRead(kAppKey, kShortcutVal, kShortcut));
 }

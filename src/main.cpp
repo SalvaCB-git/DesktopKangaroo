@@ -7,6 +7,8 @@
 #include <initializer_list>
 
 constexpr DWORD kSteadyMs = 60000;        // a drawer that lasted this long was working
+constexpr UINT  kLookMs   = 50;           // while the pointer is at the edge of a window: how often it looks
+constexpr int   kLooks    = 4;            // and how many times in a row the pointer has to be still
 
 constexpr wchar_t kDrawer[]     = APP L".Drawer.exe";
 constexpr wchar_t kMutex[]      = L"Local\\" APP;
@@ -19,6 +21,10 @@ static int    g_stripCount;
 static UINT   g_scale;                    // of the primary monitor
 static bool   g_touched;                  // the pointer is on a strip
 static bool   g_edge;                     // it opens there
+static bool   g_always;                   // over the windows too
+static bool   g_letting;                  // the pointer has come to the edge, and the strips let it through to the window: see OnLook()
+static int    g_still;                    // looks since it does not move. Less than 0: it does not open until the pointer leaves
+static RECT   g_row;                      // the strip where it is
 static bool   g_dragging;                 // from a program to another: see OnCapture()
 static HANDLE g_process;                  // the drawer
 static HWND   g_drawer;                   // its window, once it can be opened
@@ -73,19 +79,25 @@ static bool IsStrip(HWND h) {
     return false;
 }
 
-// Right above the desktop, wherever it is: under every window or, after Win+D, over them. The drawer too, if it is pinned there and
-// nobody is using it.
+static bool Lifted() { return g_dragging || (g_always && !g_letting); }          // the strips are over all the windows
+// Else, right above the desktop, wherever it is: under every window or, after Win+D, over them. The drawer too, if it is pinned there
+// and nobody is using it.
 static void Settle() {
     const HWND desk = Desktop();
     if (!desk || g_dragging) return;
+    const int strips = Lifted() ? 0 : g_stripCount;          // those that belong there
     const HWND pinned = g_pinned && !(GetWindowLongW(g_drawer, GWL_EXSTYLE) & WS_EX_TOPMOST) ? g_drawer : nullptr;
     int there = 0;
     HWND above = GetWindow(desk, GW_HWNDPREV);
-    for (; above && (IsStrip(above) || above == pinned); above = GetWindow(above, GW_HWNDPREV)) there++;
-    if (there == g_stripCount + !!pinned) return;
-    for (int i = 0; i < g_stripCount; i++)
+    for (; above && ((strips && IsStrip(above)) || above == pinned); above = GetWindow(above, GW_HWNDPREV)) there++;
+    if (there == strips + !!pinned) return;
+    for (int i = 0; i < strips; i++)
         SetWindowPos(g_strips[i], above ? above : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    if (pinned) SetWindowPos(pinned, g_strips[0], 0, 0, 0, 0, kOrderOnly | SWP_ASYNCWINDOWPOS);
+    if (pinned) SetWindowPos(pinned, strips ? g_strips[0] : above ? above : HWND_TOP, 0, 0, 0, 0, kOrderOnly | SWP_ASYNCWINDOWPOS);
+}
+static void Lift() {                      // to where they have to be now
+    for (int i = 0; i < g_stripCount; i++) SetWindowPos(g_strips[i], Lifted() ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, kOrderOnly);
+    Settle();
 }
 static void CALLBACK OnReorder(HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) {
     if (h == GetDesktopWindow()) Settle();
@@ -100,20 +112,24 @@ static void FollowExplorer() {            // Win+D raises and lowers the desktop
 }
 
 // While something is dragged from a program to another, the strips are over all the windows: then nobody presses what is there. OLE takes
-// the mouse with a window of its own, and Windows tells when. Else nothing is done, but for a glance at each press of a button
+// the mouse with a window of its own, and Windows tells when. Else nothing is done, but for a glance at each press of a button.
+// If it always opens, they are there all the time, and a window that is always on top could cover them when it comes to the front.
 static void CALLBACK OnCapture(HWINEVENTHOOK, DWORD event, HWND h, LONG, LONG, DWORD, DWORD) {
+    if (event < EVENT_SYSTEM_CAPTURESTART) {
+        if (event == EVENT_SYSTEM_FOREGROUND && Lifted()) Lift();
+        return;
+    }
     wchar_t name[20] = L"";
     const bool dragging = event == EVENT_SYSTEM_CAPTURESTART && GetClassNameW(h, name, ARRAYSIZE(name)) && !lstrcmpW(name, L"CLIPBRDWNDCLASS");
     if (dragging == g_dragging) return;
     g_dragging = dragging;
-    for (int i = 0; i < g_stripCount; i++) SetWindowPos(g_strips[i], g_dragging ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, kOrderOnly);
-    Settle();
+    Lift();
 }
 static void WatchDrags(bool watch) {
     static HWINEVENTHOOK hook;
-    if (watch == !!hook) return;
     if (hook) UnhookWinEvent(hook);
-    hook = !watch ? nullptr : SetWinEventHook(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND, nullptr, OnCapture, 0, 0, WINEVENT_OUTOFCONTEXT);
+    hook = !watch ? nullptr : SetWinEventHook(g_always ? EVENT_SYSTEM_FOREGROUND : EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND, nullptr,
+                                              OnCapture, 0, 0, WINEVENT_OUTOFCONTEXT);
 }
 
 // Is the desktop what is seen under the pointer, and does the pointer stop there?
@@ -131,6 +147,48 @@ static bool InSight() {
         return false;
     }
     return true;
+}
+
+// Over a window, the edge is also for what is there, as the tabs and the buttons of a maximized one. So the strips step aside as soon as
+// the pointer comes, for the clicks to reach it, and the drawer only opens if the pointer rests there. When it leaves, they come back.
+static bool Pressed() {                   // now, or since it was asked before
+    int down = 0;
+    for (const int button : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON}) down |= GetAsyncKeyState(button);
+    return down;
+}
+static bool InGame() {                    // the pointer is of the game: it is hidden, or shut in its window, or the whole screen is its own
+    CURSORINFO c = {};
+    c.cbSize = sizeof c;
+    RECT r;
+    QUERY_USER_NOTIFICATION_STATE state;
+    return (GetCursorInfo(&c) && !(c.flags & CURSOR_SHOWING)) ||
+           (GetClipCursor(&r) && (r.right - r.left < GetSystemMetrics(SM_CXVIRTUALSCREEN) || r.bottom - r.top < GetSystemMetrics(SM_CYVIRTUALSCREEN))) ||
+           (SUCCEEDED(SHQueryUserNotificationState(&state)) && state == QUNS_RUNNING_D3D_FULL_SCREEN);
+}
+static void CALLBACK OnLook(HWND h, UINT, UINT_PTR id, DWORD) {
+    static LONG was;
+    POINT p;
+    if (!GetCursorPos(&p) || !PtInRect(&g_row, p)) {         // it fails while the PC is locked
+        KillTimer(h, id);
+        g_letting = false;
+        Lift();
+        return;
+    }
+    const bool moved = abs(p.x - was) > 8;                   // a hand that pushes up is never quite still
+    was = p.x;
+    if (Pressed()) g_still = -1;
+    if (g_still < 0) return;
+    g_still = moved ? 0 : g_still + 1;
+    if (g_still < kLooks) return;
+    g_still = -1;
+    if (!InGame()) Open(BY_MOUSE);
+}
+static void LetThrough(HWND strip) {
+    GetWindowRect(strip, &g_row);
+    Pressed();                            // forgets those of before
+    g_letting = true;
+    Lift();
+    SetTimer(g_wnd, 2, kLookMs, OnLook);
 }
 
 // Files dragged to the edge open the drawer too, and the drawer is where they are dropped.
@@ -161,7 +219,9 @@ static LRESULT CALLBACK StripProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             TrackMouseEvent(&t);
             INPUT_MESSAGE_SOURCE from = {};                  // of Windows itself when the pointer has not moved: a window that
             GetCurrentInputMessageSource(&from);             // covered the strip has been closed, and that is not a touch
-            if (from.originId != IMO_SYSTEM && InSight()) Open(BY_MOUSE);
+            if (g_always) LetThrough(h);                     // before it looks at what is there
+            g_still = from.originId != IMO_SYSTEM ? 0 : -1;
+            if (!g_still && InSight()) { g_still = -1; Open(BY_MOUSE); }
         }
         return 0;
     case WM_MOUSELEAVE:
@@ -186,7 +246,7 @@ static void MakeStrips() {
         if (!r->left && !r->top) g_scale = GetDpiForWindow(h);
         return g_stripCount < static_cast<int>(ARRAYSIZE(g_strips));
     }, 0);
-    Settle();
+    Lift();
     FollowExplorer();
 }
 
@@ -258,7 +318,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RELOAD: {
         const DWORD keys = RegRead(kAppKey, kShortcutVal, kShortcut);
         g_edge = RegRead(kAppKey, kEdgeVal, 1);
-        WatchDrags(g_edge && RegRead(kAppKey, kDragVal, 1));
+        g_always = g_edge && RegRead(kAppKey, kAlwaysVal, 0);
+        WatchDrags(g_always || (g_edge && RegRead(kAppKey, kDragVal, 1)));
+        Lift();
         if (g_drawer) PostMessageW(g_drawer, WM_RELOAD, 0, 0);
         UnregisterHotKey(h, 1);
         return RegisterHotKey(h, 1, HIWORD(keys) | MOD_NOREPEAT, LOWORD(keys));

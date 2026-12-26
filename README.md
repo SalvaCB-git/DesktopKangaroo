@@ -44,13 +44,16 @@ If you trust this project, choose *More info > Run anyway*. Otherwise, you can [
 - **Open it** with the mouse at the top edge of any monitor, where the desktop itself is in sight. Over a window the edge
   does nothing, so it never gets in the way of tabs or title bars. **Win + Shift + D** opens it anywhere, also over a window.
   So does the edge while you are dragging a file.
+- **Over the windows too**, if you choose *Always* in the settings: then the edge also opens it over a maximized window or a
+  full-screen video. There it waits until the mouse has been still at the edge for a quarter of a second, and clicks go
+  through to the window, so you can still use its tabs and buttons. It does not open while a game holds the mouse.
 - **It closes** when the mouse leaves, with Esc, and after opening something. Never during a menu, a rename or a drag.
 - **Order**: drag the icons to sort them, without gaps, like those of the taskbar. What is new goes last.
 - **Look inside a folder**: rest the mouse on it for a moment and what it has comes down in a list. Click to open something,
   or to go into another folder.
 - **Quick look**: choose an image and press Space to see it big. Space or Esc closes it.
-- **Pin** (right side): the drawer stays on the desktop, behind the windows. If you had brought it over a window with the
-  shortcut, it stays above everything until you press the shortcut again.
+- **Pin** (right side): the drawer stays on the desktop, behind the windows. If you had brought it over a window, it stays
+  above everything until you press the shortcut again.
 - **Downloads** (left side): the last things that came to that folder. Click to open, drag them anywhere, or show five more.
   Just type to look for a name. Drop a file on the button to move it there. A blue dot tells that something new has come.
 - **Screenshots** (left side): the last ones, with what they look like.
@@ -67,6 +70,7 @@ Press the gear in the drawer or the icon in the notification area. Everything ap
 | Start with Windows | Opens with your session |
 | With the mouse, at the top edge of the desktop | Turn it off to use only the shortcut |
 | Also over the windows, while a file is dragged | The edge opens the drawer over any window, only during that drag |
+| Always, over windows and in full screen too | Off by default. The edge opens the drawer whatever is in front, except in games that hide the mouse or keep it to themselves |
 | Shortcut | Click it and press another combination with Win, Ctrl or Alt |
 | Icons, Glass, Colour | How big the icons are, and how the drawer looks |
 | Show the names | Off, the drawer is much smaller, and the name appears when the mouse rests on an icon |

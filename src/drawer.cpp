@@ -73,7 +73,8 @@ static bool g_placing;                    // ApplyOrder() is moving the icons, a
 static bool g_busy;                       // it is, or was: see Busy(). What changes meanwhile is looked at when it is over
 static bool g_open;                       // someone is using it: Tick() runs
 static int  g_pinned;                     // when nobody uses it, it does not hide: PINNED_BEHIND the windows, on the desktop, or PINNED_ABOVE
-static bool g_forced;                     // the shortcut or a drag has brought it over a window: there the pin is to leave it above
+static bool g_always;                     // the edge opens it over the windows too
+static bool g_forced;                     // it has been brought over a window: there the pin is to leave it above
 static HWINEVENTHOOK g_fronts;            // while it is pinned above
 static bool g_dropped;                    // the list of a button was open when it was pressed. Now it has closed by itself
 static bool g_over;                       // told to end
@@ -934,7 +935,7 @@ static void Open(int how, POINT at) {
     Theme();
     // Complete and painted before it is seen
     Place(true);
-    g_forced = how == PINNED_ABOVE || ((how == BY_KEYS || how == BY_DRAG) && OverWindow());
+    g_forced = how == PINNED_ABOVE || (how != PINNED_BEHIND && (how != BY_MOUSE || g_always) && OverWindow());
     SetWindowPos(g_wnd, how == PINNED_BEHIND ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, kOrderOnly | SWP_SHOWWINDOW);
     if (how == PINNED_BEHIND) TellPin();
     Paint();
@@ -988,9 +989,14 @@ static void Tick() {
     }
     inside |= PtInRect(&r, p) != FALSE;
     if (inside) g_opener = -1;
-    // Until the pointer comes, it waits: while it has the focus, or while the pointer is beside it, on its way from the edge
+    // Until the pointer comes, it waits: while it has the focus, or while the pointer is beside it, on its way from the edge. Over a
+    // window it has to be coming: it may be there for a tab.
+    static LONG was;
+    const LONG beside = std::max(r.left - p.x, p.x - r.right);
+    const bool comes = g_opener != BY_MOUSE || !g_forced || beside < was || p.y == g_monitor.top;
+    was = beside;
     const bool waits = g_opener == BY_KEYS ? Ours(GetForegroundWindow())
-                                           : g_opener >= 0 && PtInRect(&g_monitor, p) && p.y < r.bottom;
+                                           : g_opener >= 0 && comes && PtInRect(&g_monitor, p) && p.y < r.bottom;
     // Behind the windows it only counts what comes to it: see Wake(). Or that the pointer rests there, while the strip is seen
     if ((Downloads::g_wnd && !Downloads::Loose()) || (Raised() ? inside || waits : IsWindowVisible(Player::g_wnd) && Ours(WindowFromPoint(p)))) g_away = 0;
     else if ((g_away += kTickMs) >= kAwayMs) Shut();
@@ -1005,6 +1011,7 @@ static void Prepare() {                   // cloaked: it reads the icons now, an
 static void Reload() {                    // what was chosen in the settings
     g_arrows = RegRead(kAppKey, kArrowsVal, 0);
     g_player = RegRead(kAppKey, kPlayerVal, 1);
+    g_always = RegRead(kAppKey, kAlwaysVal, 0);
     g_inside = RegRead(kAppKey, kInsideVal, 1);
     const int size = std::clamp<int>(RegRead(kAppKey, kSizeVal, g_iconSize), kMinIcon, 256);
     const bool names = RegRead(kAppKey, kNamesVal, 1);

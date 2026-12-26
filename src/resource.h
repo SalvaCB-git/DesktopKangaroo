@@ -46,16 +46,17 @@
 #define IDC_AUTOSTART 101                 // the check boxes, together
 #define IDC_EDGE      102
 #define IDC_DRAG      103
-#define IDC_NAMES     104
-#define IDC_ARROWS    105
-#define IDC_INSIDE    106
-#define IDC_PLAYER    107
-#define IDC_SPOTIFY   108
-#define IDC_SHORTCUT  109
-#define IDC_NOTE      110
-#define IDC_FAINT     111
-#define IDC_SILENT    112
-#define IDC_ICONS     113                 // the lists
-#define IDC_GLASS     114
-#define IDC_TINT      115
+#define IDC_ALWAYS    104
+#define IDC_NAMES     105
+#define IDC_ARROWS    106
+#define IDC_INSIDE    107
+#define IDC_PLAYER    108
+#define IDC_SPOTIFY   109
+#define IDC_SHORTCUT  110
+#define IDC_NOTE      111
+#define IDC_FAINT     112
+#define IDC_SILENT    113
+#define IDC_ICONS     114                 // the lists
+#define IDC_GLASS     115
+#define IDC_TINT      116
 #define IDC_HEADING   120

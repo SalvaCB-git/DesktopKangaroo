@@ -26,7 +26,7 @@ constexpr wchar_t kAppKey[]    = L"Software\\" APP;
 constexpr wchar_t kSettingsClass[] = APP L".Settings";
 // What can be chosen. The shortcut is a key and, in the high word, what RegisterHotKey() calls modifiers
 constexpr wchar_t kShortcutVal[] = L"Shortcut", kEdgeVal[] = L"OpenAtEdge", kArrowsVal[] = L"ShortcutArrows",
-                  kPlayerVal[] = L"NowPlaying", kSpotifyVal[] = L"SpotifyBar", kDragVal[] = L"OpenOnDrag", kInsideVal[] = L"FolderContents",
+                  kPlayerVal[] = L"NowPlaying", kSpotifyVal[] = L"SpotifyBar", kDragVal[] = L"OpenOnDrag", kAlwaysVal[] = L"OpenOverWindows", kInsideVal[] = L"FolderContents",
                   kNamesVal[] = L"Names", kSizeVal[] = L"IconSize", kGlassVal[] = L"Glass", kTintVal[] = L"GlassColour";
 constexpr wchar_t kSilentKey[] = L"Software\\" APP L"\\NotShown";                // the programs that are not in the strip: what Windows calls them, and their name
 enum { FROSTED, DARK, CLEAR };            // kGlassVal

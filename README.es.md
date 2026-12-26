@@ -44,13 +44,16 @@ este proyecto, pulsa *Más información > Ejecutar de todas formas*. Si no, pued
 - **Se abre** con el ratón en el borde superior de cualquier monitor, donde se vea el propio escritorio. Sobre una ventana el
   borde no hace nada, así que nunca estorba a las pestañas ni a las barras de título. **Win + Mayús + D** lo abre en cualquier
   sitio, también encima de una ventana. Y el borde también, mientras arrastras un archivo.
+- **También sobre las ventanas**, si eliges *Siempre* en los ajustes: entonces el borde lo abre también encima de una ventana
+  maximizada o de un vídeo a pantalla completa. Ahí espera a que el ratón lleve un cuarto de segundo quieto en el borde, y los
+  clics llegan a la ventana, así que puedes seguir usando sus pestañas y botones. No se abre mientras un juego se queda el ratón.
 - **Se cierra** al sacar el ratón, con Esc y después de abrir algo. Nunca durante un menú, un cambio de nombre o un arrastre.
 - **Orden**: arrastra los iconos para ordenarlos, sin huecos, como los de la barra de tareas. Lo nuevo va al final.
 - **Mirar dentro de una carpeta**: deja el ratón un momento encima y baja una lista con lo que tiene. Un clic abre lo que
   quieras, o entra en otra carpeta.
 - **Vista rápida**: elige una imagen y pulsa Espacio para verla en grande. Espacio o Esc la cierran.
 - **Fijar** (lado derecho): el cajón se queda en el escritorio, detrás de las ventanas. Si lo habías sacado encima de una
-  ventana con el atajo, se queda por encima de todo hasta que vuelvas a pulsar el atajo.
+  ventana, se queda por encima de todo hasta que vuelvas a pulsar el atajo.
 - **Descargas** (lado izquierdo): lo último que ha llegado a esa carpeta. Un clic lo abre, se puede arrastrar a cualquier
   sitio, y hay un botón para ver cinco más. Escribe sin más para buscar un nombre. Suelta un archivo en el botón para moverlo
   allí. Un punto azul avisa de que ha llegado algo nuevo.
@@ -68,6 +71,7 @@ Pulsa la rueda dentada del cajón o el icono del área de notificación. Todo se
 | Arrancar con Windows | Se abre al iniciar sesión |
 | Con el ratón, en el borde superior del escritorio | Quítalo para usar solo el atajo |
 | También sobre las ventanas, al arrastrar un archivo | El borde abre el cajón encima de cualquier ventana, solo durante ese arrastre |
+| Siempre, también con ventanas o a pantalla completa | Viene quitado. El borde abre el cajón haya lo que haya delante, salvo en los juegos que esconden el ratón o se lo quedan |
 | Atajo | Haz clic y pulsa otra combinación con Win, Ctrl o Alt |
 | Iconos, Cristal, Color | El tamaño de los iconos y el aspecto del cajón |
 | Mostrar los nombres | Sin ellos el cajón es mucho más pequeño, y el nombre sale al dejar el ratón encima de un icono |
