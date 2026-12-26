@@ -101,6 +101,8 @@ Windows*, sal y borra la carpeta.
 
 - El borde solo lo abre en los monitores que no tienen otro encima: con un monitor sobre otro, usa el atajo en el de abajo.
   Los programas que mueven el puntero por su cuenta no lo abren.
+- Con *Siempre*, una ventana que ocupa toda la pantalla y se pone por encima de todo cuando ya estaba delante puede tapar el borde
+  hasta que cambies de ventana.
 - Caben dos filas de iconos; el resto se desplaza.
 - Si cambias el nombre de un archivo desde otro programa mientras cambian muchos más, su icono puede pasar al último sitio.
 - Si tu escritorio está en una carpeta de red que no está disponible cuando arranca la aplicación, se puede perder el orden.

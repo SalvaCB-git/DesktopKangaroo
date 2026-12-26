@@ -99,6 +99,8 @@ To remove it, use *Settings > Apps > Installed apps*. With the portable version,
 
 - The edge opens it only in monitors with nothing above them: with one monitor on top of another, use the shortcut in the
   lower one. Programs that move the pointer by themselves do not open it.
+- With *Always*, a window that covers the whole screen and puts itself on top of everything when it was already in front may hide
+  the edge until you change to another window.
 - It holds up to two rows of icons; the rest scrolls.
 - If you rename a file from another program while many others change, its icon may go to the last place.
 - If your desktop is in a network folder that is not available when the app starts, the order may be lost.

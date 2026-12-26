@@ -7,8 +7,8 @@
 #include <initializer_list>
 
 constexpr DWORD kSteadyMs = 60000;        // a drawer that lasted this long was working
-constexpr UINT  kLookMs   = 50;           // while the pointer is at the edge of a window: how often it looks
-constexpr int   kLooks    = 4;            // and how many times in a row the pointer has to be still
+constexpr UINT  kLookMs   = 20;           // while the pointer is at the edge of a window: how often it looks. In fact, each 31 ms: less than a click
+constexpr int   kLooks    = 7;            // and how many times in a row the pointer has to be still
 
 constexpr wchar_t kDrawer[]     = APP L".Drawer.exe";
 constexpr wchar_t kMutex[]      = L"Local\\" APP;
@@ -151,7 +151,7 @@ static bool InSight() {
 
 // Over a window, the edge is also for what is there, as the tabs and the buttons of a maximized one. So the strips step aside as soon as
 // the pointer comes, for the clicks to reach it, and the drawer only opens if the pointer rests there. When it leaves, they come back.
-static bool Pressed() {                   // now, or since it was asked before
+static bool Pressed() {                   // now, or since it was asked before if no other program has asked meanwhile
     int down = 0;
     for (const int button : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON}) down |= GetAsyncKeyState(button);
     return down;
@@ -174,7 +174,7 @@ static void CALLBACK OnLook(HWND h, UINT, UINT_PTR id, DWORD) {
         Lift();
         return;
     }
-    const bool moved = abs(p.x - was) > 8;                   // a hand that pushes up is never quite still
+    const bool moved = abs(p.x - was) > 5;                   // a hand that pushes up is never quite still
     was = p.x;
     if (Pressed()) g_still = -1;
     if (g_still < 0) return;
