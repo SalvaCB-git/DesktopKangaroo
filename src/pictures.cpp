@@ -98,8 +98,15 @@ void Look(HWND drawer, const std::wstring& path) {           // under the drawer
     const int gap = MulDiv(8, GetDpiForWindow(drawer), 96), top = r.bottom + gap;
     BITMAP b = {};
     Close();
-    g_picture = Ask(path, {(mi.rcWork.right - mi.rcWork.left) * 3 / 5, std::max<LONG>(1, (mi.rcWork.bottom - top) * 4 / 5)}, SIIGBF_RESIZETOFIT);
+    const SIZE most = {(mi.rcWork.right - mi.rcWork.left) * 3 / 5, std::max<LONG>(1, (mi.rcWork.bottom - top) * 4 / 5)};
+    g_picture = Ask(path, most, SIIGBF_RESIZETOFIT);
     if (!g_picture || !GetObjectW(g_picture, sizeof b, &b)) return;
+    if (b.bmWidth > most.cx || b.bmHeight > most.cy) {        // Windows only minds the longest side: an upright picture comes too high
+        const int longest = std::max(b.bmWidth, b.bmHeight), side = std::min(MulDiv(longest, most.cx, b.bmWidth), MulDiv(longest, most.cy, b.bmHeight));
+        DeleteObject(g_picture);
+        g_picture = Ask(path, {side, side}, SIIGBF_RESIZETOFIT);
+        if (!g_picture || !GetObjectW(g_picture, sizeof b, &b)) return;
+    }
     WNDCLASSW wc = {};
     wc.lpfnWndProc = WndProc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = APP L".Picture"; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
